@@ -78,7 +78,7 @@ The example model configurations and their adapters and modules are:
 | --- | --- | --- | --- |
 | Qwen3.8-27B | `llama-cpp` | [qwen.native.config.json](examples/qwen.native.config.json) | Shell, Project State, Project Map, Images, Processes, GUI, GPU Shell, Loop Detection, Interactive |
 | Ornith-1.5-35B-A3B | `llama-cpp` | [ornith.config.json](examples/ornith.config.json) | Shell, Project State, Loop Detection |
-| Inkling 2 Mini (NInfer-all) | `ninfer` | [inkling.ninfer.config.json](examples/inkling.ninfer.config.json) | Same module set as Qwen; attached server |
+| Inkling 2 Mini | `ninfer` | [inkling.ninfer.config.json](examples/inkling.ninfer.config.json) | Same module set as Qwen; attached server |
 | LFM3-1.7B (Liquid) | `llama-cpp` | [liquid.cpu.config.json](examples/liquid.cpu.config.json) | Shell, Finish, Loop Detection, Token Window |
 | Perplexity parent with local child | `perplexity-agent` | [arishka-pavlusha.config.json](examples/arishka-pavlusha.config.json) | Shell, Finish, Orchestration, Interactive |
 
