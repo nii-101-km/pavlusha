@@ -13,7 +13,7 @@ class DelegationTests(unittest.TestCase):
     def test_remote_parent_delegates_and_collects_local_result(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); work=root/'work'; work.mkdir()
-            manifest = root/'child.json'; manifest.write_text(json.dumps({'modules': []}))
+            manifest = root/'child.json'; manifest.write_text(json.dumps({'modules': [], 'runtime': {'backend': 'ninfer'}}))
             settings={'base_url':'http://127.0.0.1:8899/v1', 'model':'local', 'modules':str(manifest)}
             module=ArishkaDelegation(settings, {'workdir':str(work), 'backend':'perplexity-agent'})
             module.on_event(Event('session_started', 's', 0, 0, {'session_dir':str(root/'state')}))
@@ -21,6 +21,7 @@ class DelegationTests(unittest.TestCase):
                 self.assertNotIn('PAVLUSHA_API_KEY', env)
                 config = json.loads(Path(cmd[cmd.index('--config')+1]).read_text())
                 self.assertEqual(config['runtime']['base_url'], settings['base_url'])
+                self.assertEqual(config['runtime']['backend'], 'ninfer')
                 cwork=Path(cmd[cmd.index('--workdir')+1]); state=Path(cmd[cmd.index('--session-dir')+1])
                 (cwork/'out.txt').write_text('ok');state.mkdir()
                 (state/'session.json').write_text('{"status":"finished"}')

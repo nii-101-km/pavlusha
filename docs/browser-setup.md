@@ -22,7 +22,7 @@ sudo apt-get install bubblewrap xvfb epiphany-browser dbus-daemon libglib2.0-bin
 
 ## 2. Подключение GUI
 
-Добавьте в массив `modules` конфигурации сборки (в профиле `examples/qwen.native.config.json` это уже есть):
+To enable the browser, add it to the `modules` array in the selected assembly configuration:
 
 ```json
 {"factory": "pavlusha_modules.gui:create_extension"}

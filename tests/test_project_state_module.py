@@ -211,6 +211,8 @@ class ProjectStateModuleTests(StateFixture, unittest.TestCase):
             # Interface, lifecycle, termination handling and release changes are tested separately.
             if name in ('pavlusha_agent/runtime.py','pavlusha_agent/extensions.py',
                         'pavlusha_agent/basic_host.py','pavlusha_agent/llama_server.py',
+                        'pavlusha_agent/core.py','pavlusha_agent/model_backend.py',
+                        'pavlusha_agent/adapters/llama_cpp.py','pavlusha_agent/adapters/_chat.py',
                         'pavlusha_agent/session.py', 'pavlusha_agent/__init__.py', 'pavlusha_agent/config.py',
                         'pavlusha_agent/cli.py','pavlusha_agent/adapters/__init__.py',
                         'agent.py','pavlusha_agent/process_supervision.py',

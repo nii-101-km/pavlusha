@@ -4,7 +4,7 @@ import argparse
 import sys
 
 from pavlusha_agent.core import AgentError
-from pavlusha_agent.persistent_server import server_lock, state_key, state_root, stop_record
+from pavlusha_agent.adapters.persistent_server import server_lock, state_key, state_root, stop_record
 
 
 def main(argv=None):

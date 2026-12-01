@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import sys
 import math
@@ -17,10 +18,27 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .core import AgentError, ProcessCleanupError
+from ..core import AgentError, ProcessCleanupError
 
 
 class ManagedLlamaServer:
+    def mark_worker_request(self, *, phase, session_id, turn_id, context_epoch, request_id):
+        """Append a content-free correlation marker to the owned server's log."""
+        if self.process is None or self.process.poll() is not None:
+            raise OSError('managed server is not running')
+        marker = {'phase': phase, 'session_id': session_id, 'turn_id': turn_id,
+                  'context_epoch': context_epoch, 'request_id': request_id,
+                  'timestamp_utc': datetime.now(timezone.utc).isoformat(timespec='milliseconds')}
+        fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND)
+        with os.fdopen(fd, 'a', encoding='utf-8') as output:
+            # An adopted server or a rotated log can point at a different file.
+            # Never claim correlation unless this is the server's actual stdout.
+            server_log = os.stat(f'/proc/{self.process.pid}/fd/1')
+            opened_log = os.fstat(output.fileno())
+            if (server_log.st_dev, server_log.st_ino) != (opened_log.st_dev, opened_log.st_ino):
+                raise OSError('managed server is writing to another log')
+            output.write('PAVLUSHA_REQUEST ' + json.dumps(marker, separators=(',', ':')) + '\n')
+
     def __init__(self, config_path, base_url, log_path, timeout, api_key=""):
         self.base_url = base_url.rstrip("/")
         parsed = urllib.parse.urlsplit(self.base_url)

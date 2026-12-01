@@ -1,21 +1,22 @@
 """Foreground sandboxed processes owned and cleaned up by the module."""
 from pathlib import Path
 from pavlusha_agent.extensions import Contribution, Outcome
-from .bundled._processes import ProcessManager, validate_process_action
+from .services import ProcessManager, validate_process_action
 from .util import declare, TEXT, BOOL, INTEGER
 
 
 class Processes:
     name='processes'
-    def __init__(self, workdir, allow_network=False, output_limit=8000):
+    def __init__(self, workdir, allow_network=False, output_limit=8000, allow_kvm=False):
         self.workdir=Path(workdir); self.allow_network=allow_network
         self.output_limit=output_limit; self.manager=None
+        self.allow_kvm=allow_kvm
     def on_event(self, event):
         if event.kind == 'session_started':
-            self.manager = ProcessManager(self.workdir, allow_network=self.allow_network)
+            self.manager = ProcessManager(self.workdir, allow_network=self.allow_network, allow_kvm=self.allow_kvm)
             specs = (
                 ('process_start', 'Start a foreground service across turns.',
-                 {'command':TEXT,'network':BOOL,'lifetime_seconds':INTEGER}, ('command',)),
+                 {'command':TEXT,'network':BOOL,'kvm':BOOL if self.allow_kvm else {'const':False},'lifetime_seconds':INTEGER}, ('command',)),
                 ('process_status', 'Check an owned process.', {'process_id':TEXT}, ('process_id',)),
                 ('process_logs', 'Read bounded logs of an owned process.',
                  {'process_id':TEXT,'limit':INTEGER}, ('process_id',)),
@@ -34,6 +35,10 @@ class Processes:
                 'server must be restarted, stop its process ID and start a fresh process. '
                 'An isolated process has a separate network from an isolated GUI; '
                 'to inspect a local server without host network, start server and browser together in gui_start. '
+                'Each action defaults to its own sandbox; a missing /dev/kvm without kvm=true '
+                'does not mean the host lacks KVM. For Android prefer android_start/android_status. '
+                'Process KVM permission: '+str(self.allow_kvm)+'. '
+                'Use kvm=true only when the process needs KVM and permission is granted. '
                 'Process network permission: '+str(self.allow_network)+'. '
                 + ('process_start may opt into host network with network=true when needed.'
                    if self.allow_network else 'Use network=false; host network is not granted.'))
@@ -47,6 +52,6 @@ class Processes:
 
 
 def create_extension(*, settings, context):
-    if set(settings)-{'allow_network'} or type(settings.get('allow_network',False)) is not bool:
-        raise ValueError('Processes accepts boolean allow_network only')
-    return Processes(context['workdir'],settings.get('allow_network',False),context.get('output_limit',8000))
+    if set(settings)-{'allow_network','allow_kvm'} or any(type(settings.get(key,False)) is not bool for key in ('allow_network','allow_kvm')):
+        raise ValueError('Processes accepts boolean allow_network and allow_kvm only')
+    return Processes(context['workdir'],settings.get('allow_network',False),context.get('output_limit',8000),settings.get('allow_kvm',False))

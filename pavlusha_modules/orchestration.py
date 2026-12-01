@@ -12,14 +12,21 @@ from uuid import uuid4
 
 from pavlusha_agent.core import AgentError, ProcessCleanupError
 from pavlusha_agent.extensions import Contribution, Outcome
-from .orchestration_kv import SlotSnapshot
+from pavlusha_agent.model_backend import ProviderUnsupported
+from .orchestration_transfer import baseline, collect
 from .util import declare, TEXT
 
 PATHS = {'type': 'array', 'items': TEXT}
 
 
 def _inside(root, value):
-    path = (root / value).resolve()
+    raw = root / value
+    for part in (raw, *raw.parents):
+        if part == root.parent:
+            break
+        if part.is_symlink():
+            raise AgentError('symbolic links cannot be transferred')
+    path = raw.resolve()
     if not path.is_relative_to(root):
         raise AgentError('path must stay inside the workspace')
     return path
@@ -29,6 +36,8 @@ def _copy(source, target):
     if source.is_symlink():
         raise AgentError('symbolic links cannot be transferred')
     if source.is_dir():
+        if any(item.is_symlink() for item in source.rglob('*')):
+            raise AgentError('symbolic links cannot be transferred')
         if target.exists():
             for item in source.rglob('*'):
                 destination = target / item.relative_to(source)
@@ -58,7 +67,7 @@ class Orchestration:
             return Contribution(message=(
                 'Use delegate_agent for a sequential child agent. It gets a separate workspace. '
                 'inputs are paths relative to /work; use "." for the whole workspace. '
-                'Use collect_agent to copy selected results back without overwriting files. '
+                'Use collect_agent to apply selected changes with conflict detection. '
                 'For programmatic calls, collect_agent requires child_id from delegate_agent: '
                 'child = call("delegate_agent", task=..., inputs=[]); '
                 'print(child["child_id"], flush=True); '
@@ -71,10 +80,6 @@ class Orchestration:
 
     def _command(self, task, work, state):
         ctx = self.context
-        if not ctx.get('server_control_path') or not ctx.get('kv_storage_dir'):
-            raise AgentError('delegation requires --enable-server-control and preserve_kv')
-        if ctx['backend'] != 'llama-cpp':
-            raise AgentError('delegation currently requires llama-cpp')
         terminal = shutil.which('gnome-terminal')
         if not terminal or not os.environ.get('DISPLAY'):
             raise AgentError('delegation requires a graphical terminal and DISPLAY')
@@ -83,8 +88,8 @@ class Orchestration:
                str(Path(__file__).with_name('child_console.py')), str(work.parent / 'exit.json'),
                sys.executable, str(script),
                '--workdir', str(work), '--session-dir', str(state),
-               '--config', ctx['modules_path'], '--server-control-path', ctx['server_control_path'],
-               '--kv-storage-dir', ctx['kv_storage_dir']]
+               '--config', ctx['modules_path']]
+        cmd.extend(ctx.get('child_backend_args', ()))
         cmd.extend(('--', task))
         return cmd
 
@@ -98,29 +103,33 @@ class Orchestration:
             source = _inside(self.work, item)
             target = work / source.relative_to(self.work)
             _copy(source, target)
-        snapshot = SlotSnapshot(self.context['base_url'], self.context['kv_storage_dir'],
-                                self.context['api_timeout'])
-        snapshot.save()
+        baseline(child, work)
+        snapshots = self.context.get('context_snapshots')
+        snapshot = None
+        kv_status, kv_error = 'unsupported_history_only', None
+        if snapshots is not None:
+            try:
+                snapshot = snapshots.save()
+            except ProviderUnsupported as exc:
+                kv_error = str(exc)
+            except AgentError as exc:
+                kv_status, kv_error = 'save_failed_history_only', str(exc)
         try:
+            result = subprocess.run(command, check=False)
+        except BaseException as exc:
+            raise ProcessCleanupError('child termination unconfirmed; parent context restore blocked') from exc
+        try:
+            exit_code = json.loads((child / 'exit.json').read_text())['exit_code']
+            if type(exit_code) is not int:
+                raise ValueError('invalid exit code')
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ProcessCleanupError('child termination unconfirmed; parent context restore blocked') from exc
+        if snapshot is not None:
             try:
-                result = subprocess.run(command, check=False)
-            except BaseException as exc:
-                raise ProcessCleanupError('child termination unconfirmed; KV restore blocked') from exc
-            marker = child / 'exit.json'
-            try:
-                exit_code = json.loads(marker.read_text())['exit_code']
-                if type(exit_code) is not int or exit_code != 0:
-                    raise ValueError('child did not exit successfully')
-            except (OSError, ValueError, TypeError, KeyError) as exc:
-                raise ProcessCleanupError('child cleanup unconfirmed; KV restore blocked') from exc
-        except ProcessCleanupError:
-            raise
-        else:
-            try:
-                snapshot.restore()
+                snapshots.restore(snapshot)
                 kv_status = 'restored'
-            except AgentError:
-                kv_status = 'cold_rebuild'
+            except AgentError as exc:
+                kv_status, kv_error = 'restore_failed_history_only', str(exc)
         status, summary = 'failed', ''
         session_file = state / 'session.json'
         if session_file.exists():
@@ -132,20 +141,32 @@ class Orchestration:
                     entry = json.loads(line)
                     if entry.get('kind') == 'turn_completed' and entry.get('stop'):
                         summary = str(entry.get('result', {}).get('summary', ''))
+        if exit_code != 0:
+            status = 'failed'
         return Outcome({'child_id': child_id, 'status': status, 'exit_code': exit_code,
-                        'summary': summary, 'kv_status': kv_status})
+                        'summary': summary, 'process_stopped': True, 'terminal_exit_code': result.returncode,
+                        'kv_status': kv_status, 'kv_error': kv_error, 'history_status': 'retained',
+                        'snapshot_file': (snapshots.reference(snapshot)
+                                          if kv_status == 'restore_failed_history_only' else None)})
 
     def collect(self, args, invocation):
         child_id = args['child_id']
         if len(child_id) != 32 or any(c not in '0123456789abcdef' for c in child_id):
             raise AgentError('invalid child ID')
-        root = (self.children / child_id / 'work').resolve()
+        child = self.children / child_id
+        root = child / 'work'
+        if child.is_symlink() or root.is_symlink() or not root.resolve().is_relative_to(self.children.resolve()):
+            raise AgentError('unsafe child workspace')
         if not root.is_dir():
             raise AgentError('unknown child')
-        for item in args['paths']:
-            source = _inside(root, item)
-            _copy(source, _inside(self.work, str(source.relative_to(root))))
-        return Outcome({'child_id': child_id, 'copied': args['paths']})
+        try:
+            exit_code = json.loads((root.parent / 'exit.json').read_text())['exit_code']
+            if type(exit_code) is not int:
+                raise ValueError('invalid exit code')
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ProcessCleanupError('child termination unconfirmed; transfer blocked') from exc
+        changed = collect(self.work, root.parent, args['paths'])
+        return Outcome({'child_id': child_id, 'copied': changed})
 
 
 class ArishkaDelegation:
@@ -160,7 +181,7 @@ class ArishkaDelegation:
         if event.kind == 'session_started':
             self.children = Path(event.data['session_dir']).resolve() / 'children'
             return Contribution(message=('Call delegate_agent to give a focused task to a local Pavlusha. '
-                'Each child has a separate workspace. Use collect_agent for newly created output files. '
+                'Each child has a separate workspace. Use collect_agent to apply selected changes with conflict detection. '
                 'For programmatic calls, collect_agent requires child_id from delegate_agent: '
                 'child = call("delegate_agent", task=..., inputs=[]); '
                 'print(child["child_id"], flush=True); '
@@ -168,7 +189,7 @@ class ArishkaDelegation:
                 'Do not repeat successful delegation just because a later call failed.'), tools=(
                 replace(declare('delegate_agent', 'Run a local child agent and wait for its result.',
                         {'task': TEXT, 'inputs': PATHS}, ('task', 'inputs'), self.delegate), programmatic=True),
-                replace(declare('collect_agent', 'Copy selected child files without overwriting existing files.',
+                replace(declare('collect_agent', 'Apply selected child changes with conflict detection.',
                         {'child_id': TEXT, 'paths': PATHS}, ('child_id', 'paths'), self.collect), programmatic=True)))
 
     def delegate(self, args, invocation):
@@ -182,6 +203,7 @@ class ArishkaDelegation:
         for value in args['inputs']:
             source = _inside(self.work, value)
             _copy(source, work / source.relative_to(self.work))
+        baseline(child, work)
         root = Path(__file__).resolve().parents[1]
         manifest_path = Path(self.settings['modules']).expanduser()
         if not manifest_path.is_absolute():
@@ -192,11 +214,16 @@ class ArishkaDelegation:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise AgentError('cannot load child modules: ' + str(exc)) from exc
         child_config = child / 'assembly.json'
-        child_config.write_text(json.dumps({'modules': modules, 'module_base_dir': str(manifest_path.resolve().parent), 'runtime': {
-            'backend': 'llama-cpp', 'base_url': self.settings['base_url'], 'model': self.settings['model'],
+        child_runtime = {
+            'base_url': self.settings['base_url'], 'model': self.settings['model'],
             'worker_context_budget': self.settings.get('context_budget', 16384),
             'max_steps': self.settings.get('max_steps', 80), 'review_every': 20,
-            'interactive': True, 'live': True}}, ensure_ascii=False), encoding='utf-8')
+            'interactive': True, 'live': True,
+        }
+        if 'backend' in manifest.get('runtime', {}):
+            child_runtime['backend'] = manifest['runtime']['backend']
+        child_config.write_text(json.dumps({'modules': modules, 'module_base_dir': str(manifest_path.resolve().parent),
+                                           'runtime': child_runtime}, ensure_ascii=False), encoding='utf-8')
         cmd = [terminal, '--wait', '--title=Pavlusha — local child', '--', sys.executable,
                str(root/'pavlusha_modules/child_console.py'), str(child/'exit.json'),
                sys.executable, '-u', str(root/'project_state_agent.py'),
@@ -211,27 +238,39 @@ class ArishkaDelegation:
             exit_code = json.loads((child/'exit.json').read_text())['exit_code']
         except (OSError, ValueError, KeyError, TypeError):
             raise ProcessCleanupError('child termination was not confirmed') from None
-        if type(exit_code) is not int or result.returncode != 0 or exit_code != 0:
-            raise AgentError(f'child failed with exit code {exit_code}')
-        session = json.loads((state/'session.json').read_text())
+        if type(exit_code) is not int:
+            raise ProcessCleanupError('child termination was not confirmed')
+        try:
+            session = json.loads((state/'session.json').read_text())
+        except (OSError, ValueError):
+            session = {'status': 'failed'}
         summary = ''
-        for line in (state/'events.jsonl').read_text().splitlines():
+        journal = state / 'events.jsonl'
+        for line in journal.read_text().splitlines() if journal.exists() else []:
             entry = json.loads(line)
             if entry.get('kind') == 'turn_completed' and entry.get('stop'):
                 summary = str(entry.get('result', {}).get('summary', ''))
-        return Outcome({'child_id': child_id, 'status': session.get('status'), 'summary': summary})
+        return Outcome({'child_id': child_id, 'status': 'failed' if exit_code else session.get('status'), 'summary': summary,
+                        'exit_code': exit_code, 'terminal_exit_code': result.returncode, 'process_stopped': True})
 
     def collect(self, args, invocation):
         child_id = args['child_id']
         if len(child_id) != 32 or any(c not in '0123456789abcdef' for c in child_id):
             raise AgentError('invalid child ID')
-        root = (self.children / child_id / 'work').resolve()
+        child = self.children / child_id
+        root = child / 'work'
+        if child.is_symlink() or root.is_symlink() or not root.resolve().is_relative_to(self.children.resolve()):
+            raise AgentError('unsafe child workspace')
         if not root.is_dir():
             raise AgentError('unknown child')
-        for item in args['paths']:
-            source = _inside(root, item)
-            _copy(source, _inside(self.work, str(source.relative_to(root))))
-        return Outcome({'child_id': child_id, 'copied': args['paths']})
+        try:
+            exit_code = json.loads((root.parent / 'exit.json').read_text())['exit_code']
+            if type(exit_code) is not int:
+                raise ValueError('invalid exit code')
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ProcessCleanupError('child termination unconfirmed; transfer blocked') from exc
+        changed = collect(self.work, root.parent, args['paths'])
+        return Outcome({'child_id': child_id, 'copied': changed})
 
 
 def create_extension(*, settings, context):

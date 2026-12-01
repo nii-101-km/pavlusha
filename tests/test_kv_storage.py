@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from pavlusha_agent.core import AgentError
-from pavlusha_agent.llama_server import ManagedLlamaServer
+from pavlusha_agent.adapters.llama_server import ManagedLlamaServer
 
 
 class KvStorageTests(unittest.TestCase):
@@ -33,11 +33,11 @@ class KvStorageTests(unittest.TestCase):
     def test_ram_selection_requires_tmpfs_and_has_no_disk_fallback(self):
         manager=self.manager(preserve_kv=True,kv_storage='ram')
         with patch.object(manager,'_filesystem_type',return_value='ext4'), \
-             patch('pavlusha_agent.llama_server.tempfile.TemporaryDirectory') as create:
+             patch('pavlusha_agent.adapters.llama_server.tempfile.TemporaryDirectory') as create:
             with self.assertRaisesRegex(AgentError,'no disk fallback'):manager._create_kv_directory()
             create.assert_not_called()
         with patch.object(manager,'_filesystem_type',return_value='tmpfs'), \
-             patch('pavlusha_agent.llama_server.tempfile.TemporaryDirectory',side_effect=PermissionError('readonly')) as create:
+             patch('pavlusha_agent.adapters.llama_server.tempfile.TemporaryDirectory',side_effect=PermissionError('readonly')) as create:
             with self.assertRaises(PermissionError):manager._create_kv_directory()
             create.assert_called_once_with(prefix='pavlusha-kv-',dir='/dev/shm')
     def test_filesystem_resolution_uses_the_most_specific_mount(self):

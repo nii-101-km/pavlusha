@@ -17,6 +17,7 @@ __pycache__/
 /sessions/
 *.pavlusha-state/
 /bench-runs/
+/pavrewrite/
 session.json
 events.jsonl
 generation.jsonl

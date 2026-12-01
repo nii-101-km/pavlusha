@@ -24,6 +24,12 @@ class LoadedCapabilitiesTests(unittest.TestCase):
     def modules(self, path=None):
         return load_modules(path or self.manifest,context={'workdir':str(self.work),
             'review_every':0,'network':False,'command_timeout':10,'output_limit':24000})
+    def with_optional_modules(self, *names):
+        config = json.loads(self.manifest.read_text())
+        config['modules'].extend({'factory': f'pavlusha_modules.{name}:create_extension'} for name in names)
+        path = self.root / 'optional.json'
+        path.write_text(json.dumps(config))
+        return self.modules(path)
     def runtime(self,provider,modules=None,**kwargs):
         return Runtime(provider,task='task',session_dir=self.root/'session',
             extensions=modules or self.modules(),max_steps=20,**kwargs)
@@ -112,7 +118,7 @@ class LoadedCapabilitiesTests(unittest.TestCase):
         self.runtime(provider,modules).run()
         self.assertEqual(calls,['released',('python script.py',{'network':False,'timeout':10,'gpu':True}),'restored'])
     def test_loaded_reasoning_code_runs_bounded_sandbox_command(self):
-        modules=self.modules(); action=reply({'action':'write_code_from_reasoning','destination':'x.py','mode':'create'})
+        modules=self.with_optional_modules('reasoning_code'); action=reply({'action':'write_code_from_reasoning','destination':'x.py','mode':'create'})
         action.reasoning_content='Here is code:\n```python\nprint(42)\n```\n'
         provider=Provider([initialize(),action,done(),finish()])
         with patch('pavlusha_modules.reasoning_code.run_shell',return_value=ShellResult('cmd',False,0,False,'ok','',0)) as shell:
@@ -126,8 +132,8 @@ class LoadedCapabilitiesTests(unittest.TestCase):
         second=Provider([done(),finish()]);self.runtime(second,user_input='blue').run()
         self.assertIn('USER REPLY:',str(second.requests[0]['messages']))
         self.assertIn('blue',str(second.requests[0]['messages']))
-    def test_default_disables_unconfigured_browser_and_expert(self):
-        provider=Provider([initialize(),done(),finish()]);runtime=self.runtime(provider);runtime.run()
+    def test_loaded_unconfigured_browser_and_expert(self):
+        provider=Provider([initialize(),done(),finish()]);runtime=self.runtime(provider, self.with_optional_modules('browser', 'expert'));runtime.run()
         self.assertNotIn('browser_evaluate',str(provider.requests[1]['response_format']))
         self.assertNotIn('ask_expert',str(provider.requests[1]['response_format']))
         self.assertIn('configure endpoint and model',str(provider.requests[1]['messages']))
@@ -141,7 +147,7 @@ class LoadedCapabilitiesTests(unittest.TestCase):
     def test_office_file_errors_do_not_stop_the_loaded_session(self):
         provider=Provider([initialize(),reply({'action':'odt_inspect','path':'missing.odt'}),
             reply({'action':'ods_inspect','path':'missing.ods'}),done(),finish()])
-        runtime=self.runtime(provider)
+        runtime=self.runtime(provider, self.with_optional_modules('office'))
         self.assertEqual(runtime.run(),'done')
         self.assertEqual(runtime.session.state['status'],'finished')
         self.assertEqual(len(provider.requests),5)
@@ -175,7 +181,7 @@ class LoadedCapabilitiesTests(unittest.TestCase):
         provider=Stream([initialize(),reply({'action':'shell','command':'must-not-run'}),done(),finish()])
         self.runtime(provider,modules).run()
         self.assertEqual(effects,[])
-        self.assertIn('generation_interrupted',str(provider.requests[2]['messages']))
+        self.assertIn('Reasoning repeated',str(provider.requests[2]['messages']))
     def test_module_unavailable_dependencies_are_explicit(self):
         from pavlusha_modules.office import Office
         # Validate each Office extension instance has a separate adapter/workdir.
@@ -190,7 +196,7 @@ class LoadedCapabilitiesTests(unittest.TestCase):
         import openpyxl
         document=docx.Document();document.add_paragraph('before');document.save(self.work/'fixture.docx'); (self.work/'sample.odt').write_bytes(convert(self.work/'fixture.docx','odt').read_bytes())
         workbook=openpyxl.Workbook();workbook.active['A1']='before';workbook.save(self.work/'fixture.xlsx'); (self.work/'sample.ods').write_bytes(convert(self.work/'fixture.xlsx','ods').read_bytes())
-        modules=self.modules();office=next(m for m in modules if m.name=='office')
+        modules=self.with_optional_modules('office');office=next(m for m in modules if m.name=='office')
         contribution=office.on_event(Event('session_started','s',0,0))
         self.addCleanup(lambda:office.on_event(Event('session_stopped','s',0,0)))
         tools={t.name:t for t in contribution.tools}
@@ -256,7 +262,7 @@ class LoadedCapabilitiesTests(unittest.TestCase):
 
     def test_real_reasoning_code_writes_inside_sandbox(self):
         from pavlusha_agent.extensions import InvocationContext
-        modules=self.modules(); code=next(m for m in modules if m.name=='reasoning_code')
+        modules=self.with_optional_modules('reasoning_code'); code=next(m for m in modules if m.name=='reasoning_code')
         contribution=code.on_event(Event('session_started','s',0,0))
         tool=contribution.tools[0]
         outcome=tool.invoke({'destination':'created.py','mode':'create'},
@@ -288,7 +294,7 @@ class LoadedCapabilitiesTests(unittest.TestCase):
         book=openpyxl.Workbook();book.active['A1']='sheet marker';book.save(self.work/'fixture.xlsx'); (self.work/'a.ods').write_bytes(convert(self.work/'fixture.xlsx','ods').read_bytes())
         provider=Provider([initialize(),reply({'action':'odt_inspect','path':'a.odt'}),
             reply({'action':'ods_inspect','path':'a.ods'}),done(),finish()])
-        self.runtime(provider).run()
+        self.runtime(provider, self.with_optional_modules('office')).run()
         self.assertIn('office marker',str(provider.requests[2]['messages']))
         self.assertIn('a.ods',str(provider.requests[3]['messages']))
         self.assertIn('workbook',str(provider.requests[3]['messages']))
@@ -306,7 +312,7 @@ class LoadedCapabilitiesTests(unittest.TestCase):
 
     def test_reasoning_references_are_bounded_to_context_epoch(self):
         from pavlusha_agent.extensions import InvocationContext
-        code=next(m for m in self.modules() if m.name=='reasoning_code')
+        code=next(m for m in self.with_optional_modules('reasoning_code') if m.name=='reasoning_code')
         code.on_event(Event('session_started','s',0,0))
         reasoning='```python\nprint(7)\n```\n'
         contribution=code.on_event(Event('turn_completed','s',1,0,

@@ -17,11 +17,10 @@ Qwen, графический дисплей и `gnome-terminal`.
 Результат содержит идентификатор, статус и краткий итог младшего. В профиле
 Аришки набор модулей младшего задаётся отдельно, через настройки оркестрации.
 
-`collect_agent` копирует указанные пути из рабочей папки младшего в те же пути
-родителя, не перезаписывая существующие файлы. Фоновые процессы штатно очищаются
-модулем процессов при завершении дочерней сессии. В локальном режиме, если
-завершение процесса не подтверждено или он завершился с ошибкой, возвращение
-к родительскому KV блокируется.
+`collect_agent` transfers selected file changes, including deletions, when the
+parent files match the child’s original copies. Conflicts block the transfer.
+A nonzero task exit code is distinct from an unconfirmed process stop. KV
+restoration is blocked when process termination cannot be confirmed.
 
 Эта сборка экспериментальная: автопроверки используют имитацию сервера и
 терминала. Отдельно 28 октября 2026 выполнены два догфуда на Qwen3.8-27B:
@@ -38,3 +37,33 @@ Qwen, графический дисплей и `gnome-terminal`.
 принудительном закрытии дочернего терминала. Контроллер не повторяет действие с
 неизвестным результатом автоматически. Сами модель и GPU-окружение в манифест
 не входят; необходимые файлы нужно передать в рабочую папку младшего.
+
+## Implementation details
+
+`delegate_agent` runs a child in a separate workspace initialized from the
+selected inputs. A later child can review previously collected results. The exit
+marker confirms process termination independently of the task exit code; without
+it the parent does not restore shared KV state or collect results.
+
+`collect_agent` compares selected child files to their initial copies. It applies
+creations, modifications and deletions only when the corresponding parent files
+still match that initial state. Conflicts reject the whole selection. Symbolic
+links and paths outside the workspace are rejected. Changes are staged and an
+in-process failure triggers rollback. If rollback fails, the error names the
+staging directory containing `before` backups. A crash or power loss during
+application can leave partial changes; the adjacent `.pavlusha-transfer-*`
+directory holds the staged `before` copies for manual recovery. Avoid concurrent
+workspace writers during collection.
+
+The module receives a narrow shared snapshot capability; the llama.cpp adapter
+owns the slot implementation. The loader preserves this capability when copying
+module contexts, so it still acts on the live parent backend.
+
+The parent retains its dialog history independently of KV state. `kv_status`
+distinguishes a confirmed restore from unsupported snapshots, failed saves and
+failed restores, which use history on the next model request. A llama.cpp
+snapshot is removed after a confirmed restore, but kept after a failed restore;
+`snapshot_file` identifies it when available. A retained snapshot represents the
+old parent prefix and becomes stale after subsequent parent generation; it must
+not be restored over newer state. Its storage lifetime is that of the configured
+KV directory, which can be temporary and removed when the server exits. NInfer supports explicitly enabled server-side snapshots; see `ninfer.md`.

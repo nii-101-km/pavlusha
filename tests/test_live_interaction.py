@@ -46,6 +46,29 @@ class LiveInteractionTests(unittest.TestCase):
             extensions=[BasicHost(self.root,shell_runner=runner),Interactive(),*extra],
             interaction_ui=ui,**options)
         return self.runtime
+    def test_restart_of_paused_session_prompts_before_any_model_request(self):
+        initial = self.make(Provider([]), FakeUI([]))
+        initial.session.state['status'] = 'paused'
+        initial.session.state['awaiting_input'] = 'Which color?'
+        initial.session.save()
+        provider = Provider([reply({'action':'finish','summary':'done'})])
+        ui = FakeUI(['blue'], inspect=lambda: self.assertEqual(provider.requests, []))
+        runtime = self.make(provider, ui)
+        self.assertEqual(runtime.run(), 'done')
+        self.assertEqual(ui.inputs, [('Which color?', True)])
+        self.assertIn('blue', str(provider.requests[0]['messages']))
+        self.assertNotIn('awaiting_input', runtime.session.state)
+
+    def test_restart_paused_session_eof_does_not_call_model(self):
+        initial = self.make(Provider([]), FakeUI([]))
+        initial.session.state['status'] = 'paused'
+        initial.session.state['awaiting_input'] = 'Question?'
+        initial.session.save()
+        provider = Provider([])
+        runtime = self.make(provider, FakeUI([None]))
+        self.assertEqual(runtime.run(), 'Session ended by user.')
+        self.assertEqual(provider.requests, [])
+
     def test_normal_pause_finishes_turn_then_takes_input_without_closing_modules(self):
         probe=Probe();ui=FakeUI(['Change direction'])
         class Normal(Provider):

@@ -7,7 +7,7 @@ import socket
 import socketserver
 import threading
 
-from .core import AgentError, ProcessCleanupError
+from ..core import AgentError, ProcessCleanupError
 
 
 def _send(stream, value):

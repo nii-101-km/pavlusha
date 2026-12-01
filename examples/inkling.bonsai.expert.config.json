@@ -1,0 +1,73 @@
+{
+  "runtime": {
+    "backend": "ninfer",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "model": "inkling-2-mini",
+    "worker_context_budget": 32768,
+    "interactive": false,
+    "live": true,
+    "max_tokens": 8192,
+    "reasoning_effort": "xhigh",
+    "network": false
+  },
+  "modules": [
+    {
+      "factory": "pavlusha_modules.shell:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.project_state:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.project_map:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.images:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.drawio:create_extension",
+      "settings": {
+        "executable": "/absolute/path/to/drawio.AppImage"
+      }
+    },
+    {
+      "factory": "pavlusha_modules.processes:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.gui:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.browser:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.expert:create_extension",
+      "settings": {
+        "base_url": "http://127.0.0.1:18909/v1",
+        "model": "bonsai-2.5-27b",
+        "transport": "chat-completions",
+        "allow_network": true,
+        "reasoning_effort": "medium",
+        "max_tokens": 8192,
+        "timeout": 600,
+        "max_calls": 5
+      }
+    },
+    {
+      "factory": "pavlusha_modules.office:create_extension",
+      "settings": {
+        "enable_calc": true
+      }
+    },
+    {
+      "factory": "pavlusha_modules.gpu_shell:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.reasoning_code:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.loop_detection:create_extension"
+    },
+    {
+      "factory": "pavlusha_modules.interactive:create_extension"
+    }
+  ]
+}

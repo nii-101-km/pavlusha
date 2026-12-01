@@ -95,6 +95,8 @@ python project_state_agent.py --config examples/liquid.cpu.config.json \
 использовать ту же конфигурацию. Горячей замены во время сессии нет.
 
 Загрузчик работает с общим контрактом модулей (см. `event-interface.md`).
+The shared Python interface for process and image services in trusted modules
+is described in [module-services.md](module-services.md). It does not extend the event kernel.
 Модуль оркестрации подключён в `examples/arishka-pavlusha.config.json`;
 его настройки и ограничения описаны в [orchestration.md](orchestration.md).
 Проверки: `tests/test_module_loader.py`.

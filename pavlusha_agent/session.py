@@ -1,5 +1,6 @@
 """Technical session persistence. Contains no module-owned state or handoff schema."""
 import copy
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -86,7 +87,7 @@ class Session:
 
     def journal(self, kind, **data):
         with (self.directory / 'events.jsonl').open('a') as handle:
-            handle.write(json.dumps({'kind': kind, **data}, ensure_ascii=False, allow_nan=False) + '\n')
+            handle.write(json.dumps({'kind': kind, 'timestamp_utc': datetime.now(timezone.utc).isoformat(timespec='milliseconds'), **data}, ensure_ascii=False, allow_nan=False) + '\n')
             handle.flush()
             os.fsync(handle.fileno())
 
@@ -123,7 +124,8 @@ class Session:
                     if after_turn < number <= self.state['turn_id']:
                         if number in records:
                             raise AgentError('duplicate committed turn in event journal')
-                        records[number] = {k: v for k, v in entry.items() if k != 'kind'}
+                        # Journal metadata is not part of the historical turn contract.
+                        records[number] = {k: v for k, v in entry.items() if k not in ('kind', 'timestamp_utc')}
         except (OSError, ValueError, TypeError) as exc:
             raise AgentError(f'cannot read event journal: {exc}') from exc
         expected = range(after_turn + 1, self.state['turn_id'] + 1)

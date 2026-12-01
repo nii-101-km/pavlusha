@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 
 from pavlusha_agent.core import AgentError
-from pavlusha_modules.orchestration_kv import SlotSnapshot
+from pavlusha_agent.adapters.llama_cpp_snapshot import SlotSnapshot
 
 
 class SlotSnapshotTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class SlotSnapshotTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [])
             self.assertEqual(calls.count('/slots/0?action=restore'), 2)
 
-    def test_failed_restore_discards_snapshot_for_cold_rebuild(self):
+    def test_failed_restore_keeps_snapshot_for_retry(self):
         with tempfile.TemporaryDirectory() as directory:
             snapshot = SlotSnapshot('http://localhost/v1', directory)
             def request(route, payload=None):
@@ -48,8 +48,8 @@ class SlotSnapshotTests(unittest.TestCase):
             snapshot.save()
             with self.assertRaises(AgentError):
                 snapshot.restore()
-            self.assertIsNone(snapshot.snapshot)
-            self.assertEqual(list(Path(directory).iterdir()), [])
+            self.assertIsNotNone(snapshot.snapshot)
+            self.assertEqual(len(list(Path(directory).iterdir())), 1)
 
     def test_busy_slot_does_not_save(self):
         with tempfile.TemporaryDirectory() as directory:

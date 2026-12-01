@@ -2,7 +2,7 @@
 import base64
 import io
 from pavlusha_agent.extensions import Contribution, Outcome, Observation
-from .bundled._images import read_image, validate_view_image_action
+from .services import read_image, validate_view_image_action
 from .util import declare, TEXT
 
 

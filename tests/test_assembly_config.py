@@ -66,9 +66,12 @@ class AssemblyConfigTests(unittest.TestCase):
             path.write_text(json.dumps({'runtime': {'model': 'm', 'interactive': False}, 'modules': [
                 {'factory': 'pavlusha_modules.finish:create_extension'}]}))
             provider = Provider([reply({'action': 'finish', 'summary': 'verified'})])
+            provider.save_context = lambda: None
+            provider.restore_context = lambda snapshot: None
+            provider.context_snapshot_reference = lambda snapshot: None
             argv = ['project_state_agent.py', '--config', str(path), '--workdir', str(root/'work'),
                     '--session-dir', str(root/'session'), '--', 'task']
-            with patch.object(sys, 'argv', argv), patch('project_state_agent.ChatProvider', return_value=provider), patch('sys.stdout'):
+            with patch.object(sys, 'argv', argv), patch('pavlusha_agent.adapters.lifecycle.create_provider', return_value=provider), patch('sys.stdout'):
                 self.assertEqual(main(), 0)
             state = json.loads((root/'session/session.json').read_text())
             self.assertEqual(state['status'], 'finished')

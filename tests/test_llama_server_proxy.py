@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from pavlusha_agent.core import AgentError, ProcessCleanupError
-from pavlusha_agent.llama_server_proxy import AttachedLlamaServer, LlamaServerControl
+from pavlusha_agent.adapters.llama_server_proxy import AttachedLlamaServer, LlamaServerControl
 from pavlusha_agent.adapters import ChatProvider
 
 

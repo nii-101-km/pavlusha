@@ -5,6 +5,8 @@ from pathlib import Path
 
 from .cli import build_parser
 from .core import AgentError
+from .adapters.lifecycle import extract_backend_config, resolve_backend_setting, apply_backend_config
+from .adapters import DEFAULT_BACKEND
 
 
 def load_assembly(path, *, workdir, session_dir, task):
@@ -19,9 +21,7 @@ def load_assembly(path, *, workdir, session_dir, task):
             or ('module_base_dir' in config and not isinstance(config['module_base_dir'], str))):
         raise AgentError('assembly config requires runtime object and modules array')
     runtime = dict(config['runtime'])
-    inline_server = runtime.pop('llama_server', None)
-    if inline_server is not None and (type(inline_server) is not dict or not inline_server or 'llama_server_config' in runtime):
-        raise AgentError('runtime.llama_server must be an object and cannot be combined with llama_server_config')
+    inline_server = extract_backend_config(runtime)
     parser = build_parser()
     parser.add_argument('--review-every', type=int, default=10)
     parser.add_argument('--interactive', action=argparse.BooleanOptionalAction, default=None)
@@ -49,8 +49,7 @@ def load_assembly(path, *, workdir, session_dir, task):
         else:
             if value is None or isinstance(value, (dict, list, bool)) or not isinstance(value, (str, int, float)):
                 raise AgentError(f'invalid assembly runtime setting {name}')
-            if name == 'llama_server_config':
-                value = str((path.parent / Path(str(value)).expanduser()).resolve())
+            value = resolve_backend_setting(name, value, path.parent, runtime.get('backend', DEFAULT_BACKEND))
             argv.extend([option, str(value)])
     argv.extend(['--', task])
     # argparse normally exits the process on malformed values; convert it to an agent error.
@@ -58,8 +57,7 @@ def load_assembly(path, *, workdir, session_dir, task):
         raise AgentError(f'invalid assembly runtime settings in {path}: {message}')
     parser.error = config_error
     args = parser.parse_args(argv)
-    if inline_server is not None:
-        args.llama_server_config = inline_server
+    apply_backend_config(args, inline_server)
     args.modules = path
     args.config = path
     return args

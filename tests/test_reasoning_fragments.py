@@ -8,9 +8,11 @@ from unittest.mock import patch
 
 from pavlusha_agent.adapters import ChatProvider
 from pavlusha_agent.basic_host import BasicHost
-from pavlusha_agent.core import AgentError, ShellResult
+from pavlusha_agent.core import AgentError, ProviderTurn, ShellResult
 from pavlusha_agent.extensions import Contribution, Outcome
+from pavlusha_agent.model_backend import WorkerStreamInterrupted
 from pavlusha_agent.runtime import Runtime
+from pavlusha_modules.loop_detection import LoopDetection
 from tests.test_events import Probe, Provider, reply, tool
 
 
@@ -37,6 +39,38 @@ class ReasoningFragmentTests(unittest.TestCase):
             return ShellResult('check', False, 0, False, 'OK', '', 0)
         return Runtime(provider, task='task', session_dir=self.root/'session',
             extensions=[BasicHost(self.root, shell_runner=shell), *modules], **options)
+
+    def test_loop_is_journaled_but_not_replayed_to_model(self):
+        class LoopProvider(Provider):
+            def __init__(self):
+                super().__init__([reply({'action': 'finish', 'summary': 'done'})])
+                self.first = True
+
+            def worker_completion(self, messages, **options):
+                if self.first:
+                    self.first = False
+                    repeated = 'alpha beta gamma delta epsilon zeta eta theta ' * 30
+                    partial = ProviderTurn('{"action":', repeated, 'stop')
+                    if options['on_delta']('reasoning', repeated) is False:
+                        raise WorkerStreamInterrupted(partial)
+                    raise AssertionError('the loop detector did not interrupt')
+                return super().worker_completion(messages, **options)
+
+        provider = LoopProvider()
+        detector = LoopDetection(reasoning_window_words=8, reasoning_stride_words=4,
+                                 reasoning_min_lag_words=8)
+        runtime = self.runtime(provider, [detector])
+        runtime.session.state['pending_user_reply'] = 'Important user correction'
+        self.assertEqual(runtime.run(), 'done')
+        replay = str(provider.requests[0]['messages'])
+        self.assertNotIn('alpha beta gamma delta', replay)
+        self.assertNotIn('{"action":', replay)
+        self.assertIn('Important user correction', replay)
+        journal = [json.loads(line) for line in (self.root/'session/events.jsonl').read_text().splitlines()]
+        interrupted = next(row for row in journal if row.get('kind') == 'turn_completed'
+                           and row['status'] == 'generation_interrupted')
+        self.assertIn('alpha beta gamma delta', interrupted['response']['reasoning_content'])
+        self.assertIsNone(interrupted['action'])
 
     def test_fragments_arrive_before_reply_even_without_live_output(self):
         probe = Probe()

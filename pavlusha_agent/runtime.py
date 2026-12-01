@@ -1,9 +1,11 @@
 """Bare event-driven turn loop. Project policy belongs to future extensions."""
 from dataclasses import asdict
 import copy
+import itertools
 import json
 import sys
 import threading
+import uuid
 from collections import deque
 
 from .config import SYSTEM_PROMPT
@@ -45,11 +47,14 @@ class Runtime:
         self.task = task
         self.session = Session(session_dir, task)
         if self.session.state.get('awaiting_input'):
-            if type(user_input) is not str or not user_input.strip():
+            if user_input is None and interaction_ui is not None:
+                pass  # Restore the durable pause after the UI and modules start.
+            elif type(user_input) is not str or not user_input.strip():
                 raise AgentError('session is paused and requires user_input to resume')
-            self.session.state['pending_user_reply'] = user_input
-            self.session.state.pop('awaiting_input')
-            self.session.save()
+            else:
+                self.session.state['pending_user_reply'] = user_input
+                self.session.state.pop('awaiting_input')
+                self.session.save()
         elif user_input is not None:
             raise AgentError('user_input requires a paused session')
         self.host = EventHost(extensions)
@@ -207,6 +212,11 @@ class Runtime:
             self.session.save()
             self.emit('session_started', task=self.task, resumed=self.session.resumed,
                       session_dir=str(self.session.directory), last_turn_id=self.session.state['turn_id'])
+            if self.session.state.get('awaiting_input'):
+                terminal = self._pause_at_boundary(self.session.state['awaiting_input'], require_message=True)
+                if terminal is not None:
+                    reason = self.session.state.get('status', 'stopped')
+                    return terminal
             result = self._loop()
             reason = self.session.state.get('status', 'stopped')
             if reason == 'running':
@@ -243,7 +253,7 @@ class Runtime:
                 raise AgentError(f'session stop persistence failed: {persistence_error}') from persistence_error
 
     def _loop(self):
-        for _ in range(self.max_steps):
+        for _ in (itertools.count() if self.max_steps == 0 else range(self.max_steps)):
             self._poll_keys()
             terminal = self._handle_user_pause()
             if terminal is not None:
@@ -288,7 +298,10 @@ class Runtime:
                 messages.append({'role': 'user', 'content': 'USER REPLY:\n' + state['pending_user_reply']})
             messages.extend(copy.deepcopy(view.messages))
             response_format = view.response_format()
-            request = {'messages': copy.deepcopy(messages), 'response_format': copy.deepcopy(response_format)}
+            marker = getattr(self.provider, 'request_trace_marker', None)
+            request = {'messages': copy.deepcopy(messages), 'response_format': copy.deepcopy(response_format),
+                       'request_id': uuid.uuid4().hex,
+                       'server_trace': 'managed_log' if callable(marker) else 'journal_only'}
             self.session.journal('request', turn_id=turn_id, context_epoch=state['context_epoch'], **request)
             if self.renderer is not None:
                 self.renderer.step(turn_id, self.max_steps)
@@ -312,7 +325,8 @@ class Runtime:
                         with (self.session.directory / 'generation.jsonl').open('a') as output:
                             output.write(json.dumps({'turn_id': turn_id, 'channel': channel, 'text': text},
                                                     ensure_ascii=False) + '\n')
-                    if self.renderer is not None and channel == 'reasoning':
+                    if self.renderer is not None and (channel == 'reasoning' or
+                            (channel == 'content' and getattr(self.provider, 'live_content_deltas', False) is True)):
                         self.renderer.delta(channel, text)
                     if channel == 'reasoning' and text:
                         fragment_index += 1
@@ -325,7 +339,21 @@ class Runtime:
                            'on_delta': on_delta}
                 if self.interaction_ui is not None:
                     options['should_cancel'] = lambda: self._stream_cancelled()
-                reply = self.provider.worker_completion(messages, **options)
+                trace = {'session_id': state['session_id'], 'turn_id': turn_id,
+                         'context_epoch': state['context_epoch'], 'request_id': request['request_id']}
+                if callable(marker):
+                    try:
+                        marker(phase='begin', **trace)
+                    except OSError:
+                        self.session.journal('server_trace_unavailable', phase='begin', **trace)
+                try:
+                    reply = self.provider.worker_completion(messages, **options)
+                finally:
+                    if callable(marker):
+                        try:
+                            marker(phase='end', **trace)
+                        except OSError:
+                            self.session.journal('server_trace_unavailable', phase='end', **trace)
                 if self.interaction_ui is not None:
                     self._poll_keys()
                     interrupted = interrupted or self._pause_request == 'urgent'
@@ -506,11 +534,16 @@ class Runtime:
         messages = []
         if self.session.state.get('pending_user_reply') is not None:
             messages.append({'role': 'user', 'content': 'USER REPLY:\n' + self.session.state.pop('pending_user_reply')})
-        if reply is not None:
+        # A repeated reasoning stream must remain in the audit event above, but
+        # must not be fed back into the retry: it can restart the same loop.
+        reasoning_loop = (status == 'generation_interrupted' and
+                          'reasoning repetition detected' in result.get('reasons', ()))
+        if reply is not None and not reasoning_loop:
             if reply.reasoning_content:
                 messages.append({'role': 'user', 'content': 'WORKER REASONING (working hypotheses):\n' + reply.reasoning_content})
             messages.append({'role': 'assistant', 'content': reply.content})
-        messages.append({'role': 'user', 'content': 'RESULT:\n' + json.dumps(result, ensure_ascii=False)})
+        if not reasoning_loop:
+            messages.append({'role': 'user', 'content': 'RESULT:\n' + json.dumps(result, ensure_ascii=False)})
         if outcome:
             for observation in outcome.observations:
                 if observation.lifetime == 'history':

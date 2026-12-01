@@ -47,6 +47,14 @@ class Provider:
 
 
 class RuntimeEventTests(unittest.TestCase):
+    def test_zero_max_steps_runs_beyond_default_until_finish(self):
+        replies = [reply({'action': 'shell', 'command': 'check'}) for _ in range(41)]
+        replies.append(reply({'action': 'finish', 'summary': 'done'}))
+        runtime = self.runtime(replies)
+        runtime.max_steps = 0
+        runtime.run()
+        self.assertEqual(len(self.calls), 41)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

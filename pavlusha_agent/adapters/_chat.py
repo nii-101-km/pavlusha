@@ -19,6 +19,31 @@ class ChatProvider:
     Expert alone may request the generic chat-completions transport.
     """
     backend_name = "chat-completions"
+    request_trace_marker = None
+    supports_managed_server = False
+
+    @classmethod
+    def validate_inactive_options(cls, args):
+        pass
+
+    @classmethod
+    def lifecycle(cls):
+        return None
+
+    @classmethod
+    def add_backend_arguments(cls, parser):
+        pass
+
+    @classmethod
+    def launch_provider(cls, args, api_key, server=None):
+        if server is not None:
+            raise AgentError('Selected backend does not support a managed server')
+        return cls(args.base_url, args.model, api_key, args.api_timeout, args.temperature,
+                   args.max_tokens, backend=args.backend)
+
+    @classmethod
+    def configure_options(cls, provider, args, storage=None):
+        pass
 
     def __new__(cls, *args, backend="auto", **kwargs):
         if cls is ChatProvider:
@@ -82,6 +107,15 @@ class ChatProvider:
 
     def _discover_context_length(self) -> int:
         raise ProviderUnsupported("Context discovery is unavailable; pass --worker-context-budget explicitly")
+
+    def save_context(self):
+        raise ProviderUnsupported("KV snapshots are unavailable for this backend")
+
+    def restore_context(self, snapshot):
+        raise ProviderUnsupported("KV snapshots are unavailable for this backend")
+
+    def context_snapshot_reference(self, snapshot):
+        return None
 
     def released_worker(self, *, restore_guard=None):
         if restore_guard is None:
@@ -176,6 +210,7 @@ class ChatProvider:
                 completion_tokens=usage_int(usage.get("completion_tokens")),
                 reasoning_tokens=usage_int(completion_details.get("reasoning_tokens")),
                 tool_calls=[item for item in tool_calls if isinstance(item, dict)],
+                cache_slot=body.get("id_slot"), cache_digest=body.get("session_digest"),
             )
         except urllib.error.HTTPError as exc:
             try:
@@ -225,6 +260,7 @@ class ChatProvider:
         indexed_calls: dict[int, dict[str, Any]] = {}
         finish_reason = None
         usage: dict[str, Any] = {}
+        cache_slot = cache_digest = None
         interrupted = False
         completed = False
         try:
@@ -247,6 +283,8 @@ class ChatProvider:
                     self._validate_response_model(chunk.get("model"))
                     if isinstance(chunk, dict) and "error" in chunk:
                         raise self.decode_error(data)
+                    if "id_slot" in chunk and "session_digest" in chunk:
+                        cache_slot, cache_digest = chunk["id_slot"], chunk["session_digest"]
                     if isinstance(chunk.get("usage"), dict):
                         usage = chunk["usage"]
                     choices = chunk.get("choices")
@@ -313,7 +351,7 @@ class ChatProvider:
             finish_reason=finish_reason, prompt_tokens=usage_int(usage.get("prompt_tokens")),
             completion_tokens=usage_int(usage.get("completion_tokens")),
             reasoning_tokens=usage_int(completion_details.get("reasoning_tokens")),
-            tool_calls=tool_calls,
+            tool_calls=tool_calls, cache_slot=cache_slot, cache_digest=cache_digest,
         )
         if interrupted:
             raise WorkerStreamInterrupted(turn)

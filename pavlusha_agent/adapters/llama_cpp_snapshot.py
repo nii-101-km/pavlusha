@@ -58,8 +58,7 @@ class SlotSnapshot:
                 raise ValueError('incomplete KV restore')
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             raise AgentError(f'KV restore failed: {exc}') from exc
-        finally:
-            self.discard()
+        self.discard()
 
     def discard(self):
         if self.snapshot is not None:

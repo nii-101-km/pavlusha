@@ -27,7 +27,7 @@ class OwnedProcessTests(unittest.TestCase):
         self.assertEqual(self.marker.stat().st_size, size, 'Detached child still running')
 
     def test_backends_veto_restore_on_unconfirmed_owned_process_cleanup(self):
-        from pavlusha_agent.llama_server import ManagedLlamaServer
+        from pavlusha_agent.adapters.llama_server import ManagedLlamaServer
         from pavlusha_agent.adapters import LMStudioAdapter
         manager=object.__new__(ManagedLlamaServer)
         manager.process=Mock();manager.process.poll.return_value=None

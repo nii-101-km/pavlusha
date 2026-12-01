@@ -26,11 +26,11 @@ class ModuleLoaderTests(StateFixture, unittest.TestCase):
                            'llama_server_config': 'server.json', 'interactive': False}}))
         argv = ['project_state_agent.py', '--workdir', str(self.work),
                 '--session-dir', str(self.root/'session'), '--config', str(config), 'task']
-        with patch.object(sys, 'argv', argv), patch('project_state_agent.ManagedLlamaServer', return_value=server), \
+        with patch.object(sys, 'argv', argv), patch('pavlusha_agent.adapters.llama_lifecycle.ManagedLlamaServer', return_value=server), \
              patch('project_state_agent.load_modules', side_effect=AgentError('bad module')) as load, \
              patch('sys.stderr'):
             self.assertEqual(main(), 2)
-        self.assertEqual(load.call_args.kwargs['context']['kv_storage_dir'], str(directory))
+        self.assertEqual(load.call_args.kwargs['context']['child_backend_args'], ['--kv-storage-dir', str(directory)])
         server.start.assert_not_called()
         server.__exit__.assert_called_once_with(None, None, None)
 
@@ -49,11 +49,10 @@ class ModuleLoaderTests(StateFixture, unittest.TestCase):
         self.assertEqual(context['temperature'], 0.3)
         self.assertEqual(context['history_high'], 37)
         self.assertEqual(context['session_dir'], str(self.root/'session'))
-        self.assertIsNone(context['llama_server_config'])
-        self.assertIsNone(context['kv_storage_dir'])
+        self.assertEqual(context['child_backend_args'], [])
         self.assertEqual(context['modules_path'], str((self.root/'modules.json').resolve()))
-        self.assertEqual(module_context(args, self.work, self.root/'session', '/dev/shm/kv')['kv_storage_dir'],
-                         '/dev/shm/kv')
+        self.assertEqual(module_context(args, self.work, self.root/'session', '/dev/shm/kv')['child_backend_args'],
+                         ['--kv-storage-dir', '/dev/shm/kv'])
 
     def load(self, value):
         path = self.root/'modules.json'
@@ -82,8 +81,7 @@ class ModuleLoaderTests(StateFixture, unittest.TestCase):
         path = Path(__file__).resolve().parents[1]/'examples/qwen.native.config.json'
         modules = load_modules(path, context={'workdir':str(self.work), 'review_every':3})
         self.assertEqual([m.name for m in modules], ['shell','project_state','project_map',
-            'images','drawio','processes','gui','browser','expert','office','gpu_shell',
-            'reasoning_code','loop_detection','interactive'])
+            'images','processes','gui','gpu_shell','loop_detection','interactive'])
         self.assertEqual(modules[1].review_every,3)
         self.assertIsNone(modules[1].data)
         self.assertIsNone(modules[2].map)

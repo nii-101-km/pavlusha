@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from pavlusha_agent.core import AgentError
-from pavlusha_agent.persistent_server import (PersistentLlamaServer, _matches, _proc_identity, _read_record,
+from pavlusha_agent.adapters.persistent_server import (PersistentLlamaServer, _matches, _proc_identity, _read_record,
                                              server_lock, state_key, state_root, stop_record)
 
 ROOT = Path(__file__).resolve().parents[1]

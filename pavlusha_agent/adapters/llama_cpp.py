@@ -10,6 +10,52 @@ from ._chat import ChatProvider
 
 class LlamaCppAdapter(ChatProvider):
     backend_name = "llama-cpp"
+    supports_managed_server = True
+
+    @classmethod
+    def validate_inactive_options(cls, args):
+        if getattr(args, 'llama_server_config', None) or getattr(args, 'server_control_path', None):
+            raise AgentError('Selected backend does not support a managed server')
+
+    @classmethod
+    def lifecycle(cls):
+        from . import llama_lifecycle
+        return llama_lifecycle
+
+    @classmethod
+    def add_backend_arguments(cls, parser):
+        parser.add_argument('--llama-server-config')
+        parser.add_argument('--kv-snapshot-dir', help='Shared snapshot directory for an attached llama.cpp server')
+
+    @classmethod
+    def launch_provider(cls, args, api_key, server=None):
+        return cls(args.base_url, args.model, api_key, args.api_timeout, args.temperature,
+                   args.max_tokens, llama_server=server, backend=args.backend)
+
+    @classmethod
+    def configure_options(cls, provider, args, storage=None):
+        provider.context_snapshot_dir = storage or args.kv_snapshot_dir
+
+    @property
+    def request_trace_marker(self):
+        return getattr(self.llama_server, 'mark_worker_request', None)
+
+    def save_context(self):
+        storage = getattr(self, 'context_snapshot_dir', None)
+        if not storage:
+            raise ProviderUnsupported('KV snapshot storage is not configured')
+        from .llama_cpp_snapshot import SlotSnapshot
+        snapshot = SlotSnapshot(self.base_url, storage, self.timeout)
+        snapshot.save()
+        return snapshot
+
+    def restore_context(self, snapshot):
+        snapshot.restore()
+
+    def context_snapshot_reference(self, snapshot):
+        if snapshot.snapshot is None:
+            return None
+        return str(snapshot.storage_dir / snapshot.snapshot[1])
 
     def _validate_response_model(self, reported_model):
         if isinstance(reported_model, str) and reported_model != self.model:

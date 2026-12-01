@@ -46,6 +46,8 @@ class ProviderTurn:
     completion_tokens: int | None = None
     reasoning_tokens: int | None = None
     tool_calls: list[dict[str, Any]] | None = None
+    cache_slot: int | None = None
+    cache_digest: str | None = None
 
 
 def _now() -> str:

@@ -5,8 +5,8 @@
 </p>
 
 Pavlusha is a project agent powered by a local or remote model API. This checkout
-is version 0.10.0 and uses an event-driven kernel and trusted, pluggable
-Python modules. See the [0.10.0 notes](docs/release-0.10.0.md) and the
+is version 0.11.0 and uses an event-driven kernel and trusted, pluggable
+Python modules. See the [0.11.0 notes](docs/release-0.11.0.md) and the
 limitations below.
 
 ## Requirements and installation
@@ -50,6 +50,11 @@ or configure the model server. For example:
 ```
 
 Before running, configure the paths and settings for your model and server.
+The live terminal startup panel lists the loaded module names; some modules,
+such as Browser and Expert, may require additional configuration to be active.
+In the assembly `runtime` configuration, `max_steps: 0` removes the turn limit;
+positive values retain a bounded run. Stopping, pauses and other error handling
+continue to apply.
 For visual browser setup and local web apps, see the
 [browser guide](docs/browser-setup.md). Run `./check-browser.sh` to check the browser dependencies and open a local test page in the private GUI.
 
@@ -66,13 +71,15 @@ Protect the session directory using your operating system's permissions; Pavlush
 does not itself enforce a private mode on a supplied directory or every session file.
 Do not publish session logs or place secrets in tool arguments.
 
-Examples cover Liquid, Qwen, Ornith and Perplexity with a local child agent.
+Examples cover Liquid, Qwen, Ornith, Inkling and Perplexity with a local child agent.
 The example model configurations and their adapters and modules are:
 
 | Model / setup | Adapter | Example configuration | Modules |
 | --- | --- | --- | --- |
-| Qwen3.8-27B | `llama-cpp` | [qwen.native.config.json](examples/qwen.native.config.json) | Shell, Project State, Project Map, Images, draw.io, Processes, GUI, Browser, Expert, Office, GPU Shell, Reasoning Code, Loop Detection, Interactive |
+| Qwen3.8-27B | `llama-cpp` | [qwen.native.config.json](examples/qwen.native.config.json) | Shell, Project State, Project Map, Images, Processes, GUI, GPU Shell, Loop Detection, Interactive |
 | Ornith-1.5-35B-A3B | `llama-cpp` | [ornith.config.json](examples/ornith.config.json) | Shell, Project State, Loop Detection |
+| Inkling 2 Mini | `llama-cpp` | [inkling.unsloth.config.json](examples/inkling.unsloth.config.json) | Same module set as Qwen |
+| Inkling 2 Mini (NInfer-all) | `ninfer` | [inkling.ninfer.config.json](examples/inkling.ninfer.config.json) | Same module set as Qwen; attached server |
 | LFM3-1.7B (Liquid) | `llama-cpp` | [liquid.cpu.config.json](examples/liquid.cpu.config.json) | Shell, Finish, Loop Detection, Token Window |
 | Perplexity parent with local child | `perplexity-agent` | [arishka-pavlusha.config.json](examples/arishka-pavlusha.config.json) | Shell, Finish, Orchestration, Interactive |
 
@@ -81,10 +88,54 @@ establish compatibility with other models or validate every module in every run.
 Browser and Expert require separate configuration. The Perplexity setup requires
 an API key and a running local server for the child.
 
+The Inkling example uses an Unsloth GGUF and a compatible Unsloth llama.cpp build
+with a 12 GiB MoE expert cache, CPU-resident experts and a CPU vision projector.
+Its 70/30 device split reflects an RTX 5060 Ti and RTX 3060; adjust device order,
+cache size and context for your hardware. Replace the absolute paths before use.
+Network access is enabled in this example. A 110K context was loaded with one long
+text request; this is not a validation of extended agent sessions at that size.
+
+The experimental NInfer adapter connects to a separately started NInfer-all
+server. Start it with structured output enabled and explicitly configure the
+model alias and context budget. The adapter connects to the running server and
+does not manage its lifecycle or release its GPU worker. Optional KV snapshots
+for sequential delegation require explicit configuration and exclusive server
+use. See [NInfer setup and validation](docs/ninfer.md).
+
 The optional [Android emulator module](docs/android9.md) provides session-owned Android 9 testing.
 
 Modules are trusted Python code and are not sandboxed. `agent.py` runs a minimal
 composition with its own CLI. Both entry points support `--help`.
+
+For KVM workloads, opt in separately for each module in the assembly configuration:
+`{"factory":"pavlusha_modules.shell:create_extension","settings":{"allow_kvm":true}}`.
+The `gpu_shell` module accepts the same setting for `shell_released`; `processes`
+accepts it for `process_start`, whose processes persist between turns. Then the
+individual action must request `"kvm": true`; other commands do not receive the
+device. Only `/dev/kvm` is passed through, and it must be a readable, writable
+character device for the current user. This grants KVM access, not general host
+device access; networking is a separate permission. Emulator operation may also
+require compatible process, display and ADB configuration.
+
+The optional `pavlusha_modules.android9:create_extension` module provides
+`android_check`, `android_build_check`, `android_prepare`, `android_start`, `android_status`,
+`android_logs`, `android_adb`, `android_view`, `android_hierarchy`, `android_tap_element`,
+`android_tap`, `android_text`, `android_key` and `android_stop`. Set `env_dir` to a path inside
+the work directory (default `.android-env`), and optionally `avd` (default `tv28`).
+Set `system_image` to an installed SDK package such as `system-images;android-28;android-tv;x86` (the default); use an AVD created for that image. For emulator use explicitly grant both permissions in the module settings:
+`{"factory":"pavlusha_modules.android9:create_extension","settings":{"allow_network":true,"allow_kvm":true}}`.
+Both default to `false`. Network access shares the host network, not only ADB loopback.
+The module isolates Android user files under
+`env_dir`, and owns the emulator only for the current session. `android_prepare`
+accepts SDK licenses and uses an existing official `sdkmanager` to install
+the selected image and fixed platform/build-tool package versions; it reports a missing
+command-line tools installation rather than installing system dependencies.
+Before compiling an app, `android_build_check` checks whether the selected JDK has
+executable `java`, `javac` and `jlink` in the shell sandbox. Pass `java_home` to
+check a specific JDK; the check does not verify version compatibility.
+`android_status` reports process, ADB visibility and boot completion separately; `android_start` alone only
+confirms process creation. `android_hierarchy` captures a fresh UI hierarchy; `android_tap_element` matches exact text, resource ID or content description and refuses zero or multiple matches. ADB input actions return a fresh screenshot or a separate capture error. The emulator currently runs headless; the private GUI module does not control its window. A lock is never removed automatically; a missing visible process does not prove it is stale. `android_adb` takes a list of arguments, for example
+`{"action":"android_adb","args":["shell","getprop","ro.build.version.sdk"]}`.
 For a managed llama-server, set `llama_server` in the assembly configuration
 and adapt its paths and options to your system. The examples use placeholder
 paths; the model and server are not included in the project.

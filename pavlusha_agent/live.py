@@ -70,7 +70,7 @@ class LiveConsoleRenderer:
         return time.strftime("%H:%M:%S")
 
     def start(self, *, model: str, task: str, max_steps: int,
-              context: int | None = None) -> None:
+              context: int | None = None, modules: list[str] | None = None) -> None:
         title = "P.A.V.L.U.S.H.A.☝ 😐"
         description = (
             "Persistent Autonomous Verification & Local Utility\n"
@@ -92,6 +92,10 @@ class LiveConsoleRenderer:
             ):
                 fields.append(f"{label:<9}", style="dim" if self.color else None)
                 fields.append(value + "\n")
+            if modules is not None:
+                fields.append(f"{'modules':<9}", style="dim" if self.color else None)
+                fields.append(", ".join(modules) if modules else "(none)")
+                fields.append("\n")
 
             content = Group(
                 Text(""),
@@ -118,8 +122,10 @@ class LiveConsoleRenderer:
             self._line(
                 f"version {__version__} · model {model} · context {context_text}"
             )
+            if modules is not None:
+                self._line("modules  " + (", ".join(modules) if modules else "(none)"))
 
-        self._line(self._paint("metadata", f"PAVLUSHA LIVE · max steps {max_steps}"))
+        self._line(self._paint("metadata", f"PAVLUSHA LIVE · max steps {max_steps if max_steps else 'unlimited'}"))
 
         one_line = " ".join(task.split())
         if len(one_line) > 88:
@@ -138,7 +144,7 @@ class LiveConsoleRenderer:
     def step(self, step: int, max_steps: int) -> None:
         self._close_streams()
         self._line()
-        self._line(self._paint("heading", f"━━ STEP {step}/{max_steps} ━━"))
+        self._line(self._paint("heading", f"━━ STEP {step}/{max_steps if max_steps else '∞'} ━━"))
 
     def begin_worker(self) -> None:
         self._close_streams()
@@ -157,7 +163,7 @@ class LiveConsoleRenderer:
                 self._line()
                 self._reasoning_open = False
             if not self._content_open:
-                self._line(f"{self._stamp()}  {self._paint('shell', 'ACTION')}")
+                self._line(f"{self._stamp()}  {self._paint('shell', 'RESPONSE DRAFT')}  generating; not executed")
                 self._content_open = True
             print(text, end="", file=self.stream, flush=True)
 
@@ -242,7 +248,7 @@ class LiveConsoleRenderer:
         kind = (action or {}).get('action', '')
         if result.get('error'):
             self.invalid(str(result['error']) + (': ' + str(result['detail']) if result.get('detail') else ''))
-        elif 'exit_code' in result:
+        elif 'exit_code' in result and not ('process_id' in result and 'state' in result):
             self.operation(f'turn {turn}', result)
         elif kind in ('project_init', 'project_update', 'project_review_complete', 'finish'):
             self._close_streams()

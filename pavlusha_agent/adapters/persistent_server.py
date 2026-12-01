@@ -13,7 +13,7 @@ import socket
 import tempfile
 import time
 
-from .core import AgentError
+from ..core import AgentError
 from .llama_server import ManagedLlamaServer
 
 
