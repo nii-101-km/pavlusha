@@ -78,7 +78,6 @@ The example model configurations and their adapters and modules are:
 | --- | --- | --- | --- |
 | Qwen3.8-27B | `llama-cpp` | [qwen.native.config.json](examples/qwen.native.config.json) | Shell, Project State, Project Map, Images, Processes, GUI, GPU Shell, Loop Detection, Interactive |
 | Ornith-1.5-35B-A3B | `llama-cpp` | [ornith.config.json](examples/ornith.config.json) | Shell, Project State, Loop Detection |
-| Inkling 2 Mini | `llama-cpp` | [inkling.unsloth.config.json](examples/inkling.unsloth.config.json) | Same module set as Qwen |
 | Inkling 2 Mini (NInfer-all) | `ninfer` | [inkling.ninfer.config.json](examples/inkling.ninfer.config.json) | Same module set as Qwen; attached server |
 | LFM3-1.7B (Liquid) | `llama-cpp` | [liquid.cpu.config.json](examples/liquid.cpu.config.json) | Shell, Finish, Loop Detection, Token Window |
 | Perplexity parent with local child | `perplexity-agent` | [arishka-pavlusha.config.json](examples/arishka-pavlusha.config.json) | Shell, Finish, Orchestration, Interactive |
@@ -87,13 +86,6 @@ These examples reflect configurations used for local experiments; they do not
 establish compatibility with other models or validate every module in every run.
 Browser and Expert require separate configuration. The Perplexity setup requires
 an API key and a running local server for the child.
-
-The Inkling example uses an Unsloth GGUF and a compatible Unsloth llama.cpp build
-with a 12 GiB MoE expert cache, CPU-resident experts and a CPU vision projector.
-Its 70/30 device split reflects an RTX 5060 Ti and RTX 3060; adjust device order,
-cache size and context for your hardware. Replace the absolute paths before use.
-Network access is enabled in this example. A 110K context was loaded with one long
-text request; this is not a validation of extended agent sessions at that size.
 
 The experimental NInfer adapter connects to a separately started NInfer-all
 server. Start it with structured output enabled and explicitly configure the
