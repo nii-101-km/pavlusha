@@ -322,6 +322,9 @@ class Runtime:
                     'INCOMPLETE REASONING FROM INTERRUPTED GENERATION (working hypotheses; '
                     'no action was executed):\n' + self.recovered_reasoning})
             messages.extend(copy.deepcopy(view.messages))
+            prepare_messages = getattr(self.provider, 'prepare_messages', None)
+            if callable(prepare_messages):
+                messages = prepare_messages(messages)
             response_format = view.response_format()
             marker = getattr(self.provider, 'request_trace_marker', None)
             request = {'messages': copy.deepcopy(messages), 'response_format': copy.deepcopy(response_format),

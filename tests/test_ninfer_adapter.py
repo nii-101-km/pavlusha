@@ -16,6 +16,21 @@ class NInferAdapterTests(unittest.TestCase):
         self.adapter = ChatProvider('http://127.0.0.1:8080/v1', 'inkling-test', '', 10, .1, 256,
                                     backend='ninfer')
 
+    def test_existing_reasoning_history_uses_assistant_field(self):
+        history = [
+            {'role': 'user', 'content': 'TASK:\nExample'},
+            {'role': 'user', 'content': 'WORKER REASONING (working hypotheses):\nthink'},
+            {'role': 'assistant', 'content': '{"action":"shell"}'},
+            {'role': 'user', 'content': 'RESULT:\n{"ok":true}'},
+        ]
+        prepared = self.adapter.prepare_messages(history)
+        self.assertEqual(prepared[1], {'role': 'assistant', 'content': '{"action":"shell"}',
+                                       'reasoning_content': 'think'})
+        self.assertEqual(prepared[2], history[3])
+        self.assertEqual(history[1]['role'], 'user')
+        self.assertEqual(self.adapter.prepare_messages(prepared), prepared)
+        self.assertEqual(self.adapter.prepare_messages(history[:2]), history[:2])
+
     def test_schema_compatibility_keeps_original_and_property_names(self):
         original = {'json_schema': {'schema': {'type': 'object', 'minProperties': 1,
                     'properties': {'minProperties': {'type': 'array', 'uniqueItems': True}}}}}
@@ -46,11 +61,15 @@ class NInferAdapterTests(unittest.TestCase):
         wire = ''.join('data: '+json.dumps(chunk)+'\n\n' for chunk in chunks)+'data: [DONE]\n\n'
         observed = []
         with patch('urllib.request.urlopen', return_value=io.BytesIO(wire.encode())) as request:
-            out = self.adapter.worker_completion([{'role': 'user', 'content': 'task'}],
+            out = self.adapter.worker_completion([{'role': 'user', 'content': 'task'},
+                {'role': 'user', 'content': 'WORKER REASONING (working hypotheses):\nearlier'},
+                {'role': 'assistant', 'content': '{"action":"shell"}'}],
                 response_format=schema, reasoning_effort='medium', on_delta=lambda *x: observed.append(x))
         payload = json.loads(request.call_args.args[0].data)
         self.assertEqual(payload['response_format'], schema)
         self.assertEqual(payload['reasoning_effort'], 'medium')
+        self.assertEqual(payload['messages'][1]['reasoning_content'], 'earlier')
+        self.assertEqual(payload['messages'][1]['role'], 'assistant')
         self.assertTrue(payload['stream_options']['include_usage'])
         self.assertEqual((out.content, out.reasoning_content), ('{"action":"finish"}', 'think'))
         self.assertEqual((out.prompt_tokens, out.completion_tokens), (14, 5))

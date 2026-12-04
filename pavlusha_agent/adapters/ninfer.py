@@ -54,11 +54,34 @@ class NInferAdapter(ChatProvider):
     live_content_deltas = False
     decode_error = staticmethod(ninfer_error)
 
+    @staticmethod
+    def prepare_messages(messages):
+        """Render Pavlusha's stored reasoning as the assistant's native reasoning."""
+        prefix = 'WORKER REASONING (working hypotheses):\n'
+        prepared = []
+        index = 0
+        while index < len(messages):
+            message = messages[index]
+            following = messages[index + 1] if index + 1 < len(messages) else None
+            content = message.get('content')
+            if (message.get('role') == 'user' and isinstance(content, str)
+                    and content.startswith(prefix) and isinstance(following, dict)
+                    and following.get('role') == 'assistant'
+                    and 'reasoning_content' not in following):
+                assistant = copy.deepcopy(following)
+                assistant['reasoning_content'] = content[len(prefix):]
+                prepared.append(assistant)
+                index += 2
+                continue
+            prepared.append(copy.deepcopy(message))
+            index += 1
+        return prepared
+
     def worker_completion(self, messages, **kwargs):
         # Invalidate first: a failed/interrupted request must not leave an old
         # session identity looking like the current Worker context.
         self._worker_slot = None
-        turn = super().worker_completion(messages, **kwargs)
+        turn = super().worker_completion(self.prepare_messages(messages), **kwargs)
         slot, digest = turn.cache_slot, turn.cache_digest
         if type(slot) is int and slot >= 0 and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{16}', digest):
             self._worker_slot = (slot, digest)
