@@ -12,7 +12,7 @@ class GpuShell:
         self.allow_kvm=allow_kvm
     def on_event(self,event):
         if event.kind == 'session_started':
-            return Contribution(message='To unload the Worker for a command, call the separate action '
+            return Contribution(system_instructions='To unload the Worker for a command, call the separate action '
                 '{\"action\":\"shell_released\",\"command\":\"YOUR COMMAND\"}. '
                 'The shell action never unloads the Worker: its release_worker field is fixed false. '
                 'Set gpu=true or kvm=true when required and granted; network is separately granted.', tools=(

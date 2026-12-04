@@ -94,7 +94,7 @@ def main():
                 context_capacity=args.worker_context_budget, context_fraction=args.history_context_high,
                 output_limit=args.output_limit, reasoning_effort=args.reasoning_effort, live=live,
                 user_input=args.user_input, interaction_ui=TerminalInput() if interactive else None,
-                renderer=renderer)
+                renderer=renderer, recover_interrupted_reasoning=args.recover_interrupted_reasoning)
             summary = runtime.run()
             if renderer is not None and runtime.session.state['status'] == 'finished':
                 renderer.complete(summary)

@@ -40,6 +40,52 @@ class ReasoningFragmentTests(unittest.TestCase):
         return Runtime(provider, task='task', session_dir=self.root/'session',
             extensions=[BasicHost(self.root, shell_runner=shell), *modules], **options)
 
+    def test_interrupted_reasoning_is_opt_in_and_replayed_once(self):
+        class DisconnectedProvider(Provider):
+            def worker_completion(self, messages, **options):
+                options['on_delta']('reasoning', 'Незавершённая мысль')
+                options['on_delta']('content', 'неполное действие')
+                raise AgentError('connection lost')
+
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                def make(provider):
+                    return Runtime(provider, task='task', session_dir=root/'session',
+                                   extensions=[BasicHost(root)],
+                                   recover_interrupted_reasoning=enabled)
+                with self.assertRaises(AgentError):
+                    make(DisconnectedProvider([])).run()
+                provider = Provider([reply({'action': 'finish', 'summary': 'done'})])
+                self.assertEqual(make(provider).run(), 'done')
+                messages = str(provider.requests[0]['messages'])
+                self.assertEqual('Незавершённая мысль' in messages, enabled)
+                self.assertNotIn('неполное действие', messages)
+                saved = json.loads((root/'session/session.json').read_text())
+                self.assertEqual('Незавершённая мысль' in str(saved['history']), enabled)
+                self.assertFalse((root/'session/interrupted_reasoning.jsonl').exists())
+
+    def test_abrupt_interruption_recovers_without_live_logging(self):
+        class InterruptedProvider(Provider):
+            def worker_completion(self, messages, **options):
+                options['on_delta']('reasoning', 'Частичная мысль')
+                raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.runtime(InterruptedProvider([]), [], recover_interrupted_reasoning=True).run()
+        provider = Provider([reply({'action': 'finish', 'summary': 'done'})])
+        self.assertEqual(self.runtime(provider, [], recover_interrupted_reasoning=True).run(), 'done')
+        self.assertIn('Частичная мысль', str(provider.requests[0]['messages']))
+
+    def test_committed_response_does_not_restore_stale_fragment(self):
+        runtime = self.runtime(Provider([]), [], recover_interrupted_reasoning=True)
+        runtime.session.state['turn_id'] = 1
+        runtime.session.save()
+        runtime.session.journal('turn_completed', turn_id=1, status='completed')
+        runtime.reasoning_recovery_path.write_text('{"turn_id": 1}\n"старая мысль"\n')
+        resumed = self.runtime(Provider([]), [], recover_interrupted_reasoning=True)
+        self.assertEqual(resumed.recovered_reasoning, '')
+
     def test_loop_is_journaled_but_not_replayed_to_model(self):
         class LoopProvider(Provider):
             def __init__(self):

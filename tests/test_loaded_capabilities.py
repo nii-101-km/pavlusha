@@ -34,7 +34,7 @@ class LoadedCapabilitiesTests(unittest.TestCase):
         return Runtime(provider,task='task',session_dir=self.root/'session',
             extensions=modules or self.modules(),max_steps=20,**kwargs)
     def test_normal_turns_keep_instructions_in_stable_prefix(self):
-        names=('shell','project_state','project_map','processes','browser','loop_detection','interactive')
+        names=('shell','project_state','project_map','images','processes','browser','gpu_shell','loop_detection','interactive')
         path=self.root/'modules.json'
         path.write_text(json.dumps({'modules':[{'factory':f'pavlusha_modules.{name}:create_extension'}
                                                for name in names]}))
@@ -50,7 +50,8 @@ class LoadedCapabilitiesTests(unittest.TestCase):
                     and m['content'].startswith('EXTENSION ') and '/' in m['content'].split('\n',1)[0]]
         self.assertEqual(prefix(first),prefix(second))
         self.assertFalse(any(str(m.get('content','')).startswith('EXTENSION ') for m in first[-3:]))
-        for name in ('processes','browser','interactive','loop_detection'):
+        self.assertEqual(first, second[:len(first)])
+        for name in ('images','gpu_shell','processes','browser','interactive','loop_detection'):
             self.assertIn(f'MODULE {name}:', first[0]['content'])
     def test_tool_examples_match_browser_and_process_permissions(self):
         from pavlusha_modules.processes import Processes

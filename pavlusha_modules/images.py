@@ -11,7 +11,7 @@ class Images:
     def __init__(self, root): self.root = root
     def on_event(self, event):
         if event.kind == 'session_started':
-            return Contribution(message='Use view_image to inspect a file; viewed images stay in the current context history until reset.',
+            return Contribution(system_instructions='Use view_image to inspect a file; viewed images stay in the current context history until reset.',
                 tools=(declare('view_image', 'Inspect a PNG, JPEG or WebP in /work.',
                                {'path': TEXT}, ('path',), self.view),))
     def view(self, args, context):

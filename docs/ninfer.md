@@ -17,6 +17,15 @@ reasoning and completed actions are displayed as before. Response fragments
 are still recorded in `generation.jsonl` when live logging is enabled. The
 preview implementation is retained for future refinement.
 
+To retain partial streamed reasoning after an interrupted request, set
+`"recover_interrupted_reasoning": true` in `runtime`. On reopening the same
+session, the next request receives the saved fragment as incomplete working
+hypotheses. The default is `false`. The fragment is stored in
+`interrupted_reasoning.jsonl` in the session directory, independently of live
+logging, and is limited to the last `output_limit` characters on recovery.
+Only reasoning fragments delivered by the backend can be recovered. An action
+whose outcome is uncertain still blocks automatic session recovery.
+
 ## Sequential delegation and KV snapshots
 
 Opt in with `"ninfer_snapshots": true` under `runtime` only when Pavlusha has

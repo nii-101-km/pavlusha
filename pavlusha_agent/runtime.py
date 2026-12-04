@@ -42,10 +42,31 @@ class Runtime:
     def __init__(self, provider, *, task, session_dir, extensions, max_steps=40,
                  history_high=200, context_capacity=32768, context_fraction=.85,
                  output_limit=24000, reasoning_effort='low', live=False, user_input=None, interaction_ui=None,
-                 renderer=None):
+                 renderer=None, recover_interrupted_reasoning=False):
         self.provider = provider
         self.task = task
         self.session = Session(session_dir, task)
+        self.reasoning_recovery_path = self.session.directory / 'interrupted_reasoning.jsonl'
+        self.recover_interrupted_reasoning = recover_interrupted_reasoning
+        self.recovered_reasoning = ''
+        if recover_interrupted_reasoning and self.session.resumed and self.reasoning_recovery_path.exists():
+            lines = self.reasoning_recovery_path.read_text(encoding='utf-8', errors='replace').splitlines()
+            records = []
+            for line in lines:
+                try:
+                    records.append(json.loads(line))
+                except ValueError:
+                    break
+            if records and isinstance(records[0], dict):
+                turn = records[0].get('turn_id')
+                current = self.session.state['turn_id']
+                failed = (turn == current and current > 0 and
+                          self.session.completed_turns(current - 1)[0]['status'] == 'provider_error')
+                if turn == current + 1 or failed:
+                    self.recovered_reasoning = ''.join(
+                        item for item in records[1:] if isinstance(item, str))[-output_limit:]
+        if not recover_interrupted_reasoning:
+            self.reasoning_recovery_path.unlink(missing_ok=True)
         if self.session.state.get('awaiting_input'):
             if user_input is None and interaction_ui is not None:
                 pass  # Restore the durable pause after the UI and modules start.
@@ -296,6 +317,10 @@ class Runtime:
                 messages.extend(record['messages'])
             if state.get('pending_user_reply') is not None:
                 messages.append({'role': 'user', 'content': 'USER REPLY:\n' + state['pending_user_reply']})
+            if self.recovered_reasoning:
+                messages.append({'role': 'user', 'content':
+                    'INCOMPLETE REASONING FROM INTERRUPTED GENERATION (working hypotheses; '
+                    'no action was executed):\n' + self.recovered_reasoning})
             messages.extend(copy.deepcopy(view.messages))
             response_format = view.response_format()
             marker = getattr(self.provider, 'request_trace_marker', None)
@@ -303,6 +328,11 @@ class Runtime:
                        'request_id': uuid.uuid4().hex,
                        'server_trace': 'managed_log' if callable(marker) else 'journal_only'}
             self.session.journal('request', turn_id=turn_id, context_epoch=state['context_epoch'], **request)
+            if self.recover_interrupted_reasoning:
+                with self.reasoning_recovery_path.open('w', encoding='utf-8') as output:
+                    output.write(json.dumps({'turn_id': turn_id}) + '\n')
+                    if self.recovered_reasoning:
+                        output.write(json.dumps(self.recovered_reasoning, ensure_ascii=False) + '\n')
             if self.renderer is not None:
                 self.renderer.step(turn_id, self.max_steps)
                 self.renderer.begin_worker()
@@ -329,6 +359,9 @@ class Runtime:
                             (channel == 'content' and getattr(self.provider, 'live_content_deltas', False) is True)):
                         self.renderer.delta(channel, text)
                     if channel == 'reasoning' and text:
+                        if self.recover_interrupted_reasoning:
+                            with self.reasoning_recovery_path.open('a', encoding='utf-8') as output:
+                                output.write(json.dumps(text, ensure_ascii=False) + '\n')
                         fragment_index += 1
                         self.emit('reasoning_fragment', text=text, fragment_index=fragment_index)
                     if any(c.kind in ('interrupt', 'stop', 'pause') for c in self.host.controls):
@@ -538,6 +571,10 @@ class Runtime:
         # must not be fed back into the retry: it can restart the same loop.
         reasoning_loop = (status == 'generation_interrupted' and
                           'reasoning repetition detected' in result.get('reasons', ()))
+        if self.recovered_reasoning and status not in ('provider_error', 'generation_interrupted'):
+            messages.append({'role': 'user', 'content':
+                'INCOMPLETE REASONING FROM INTERRUPTED GENERATION (working hypotheses; '
+                'no action was executed):\n' + self.recovered_reasoning})
         if reply is not None and not reasoning_loop:
             if reply.reasoning_content:
                 messages.append({'role': 'user', 'content': 'WORKER REASONING (working hypotheses):\n' + reply.reasoning_content})
@@ -549,4 +586,7 @@ class Runtime:
                 if observation.lifetime == 'history':
                     messages.append({'role': 'user', 'content': observation.parts()})
         self.session.complete(turn, messages, preserve_pending=preserve_pending)
+        if status != 'provider_error':
+            self.reasoning_recovery_path.unlink(missing_ok=True)
+            self.recovered_reasoning = ''
         self.emit('turn_completed', turn=turn)

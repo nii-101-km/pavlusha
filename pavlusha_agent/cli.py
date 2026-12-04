@@ -36,6 +36,7 @@ def build_parser():
     parser.add_argument('--output-limit', type=int, default=24000)
     parser.add_argument('--command-timeout', type=int, default=120)
     parser.add_argument('--network', action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument('--recover-interrupted-reasoning', action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument('--live', action='store_true')
     return parser
 
@@ -65,7 +66,8 @@ def main():
                                       output_limit=args.output_limit)],
                 max_steps=args.max_steps, history_high=args.history_high,
                 context_capacity=args.worker_context_budget, context_fraction=args.history_context_high,
-                output_limit=args.output_limit, reasoning_effort=args.reasoning_effort, live=args.live)
+                output_limit=args.output_limit, reasoning_effort=args.reasoning_effort, live=args.live,
+                recover_interrupted_reasoning=args.recover_interrupted_reasoning)
             print(runtime.run())
         return 0
     except KeyboardInterrupt:
