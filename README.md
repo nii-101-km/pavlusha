@@ -38,8 +38,16 @@ run the commands from the project checkout.
 
 ## Running Pavlusha
 
-For a local browser-based launch form and reusable templates, see the
-[web launcher guide](docs/web-launcher.md). Agent activity remains in a terminal.
+To launch the local web interface with the prepared `.venv` (or an active
+virtual environment):
+
+```sh
+./run-pavlusha-web.sh
+```
+
+Open `http://127.0.0.1:8765/` to configure a task and reusable templates.
+Agent activity remains in a terminal. See the [web launcher guide](docs/web-launcher.md)
+for configuration and requirements.
 
 Use `./run-pavlusha.sh` to run the project with its prepared Python environment.
 It uses an active virtual environment or the project’s `.venv`; set
