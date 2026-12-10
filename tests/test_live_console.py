@@ -93,7 +93,7 @@ class LiveConsoleTests(unittest.TestCase):
             if plain:
                 renderer._console=None
             renderer.start(model='example',task='example',max_steps=1)
-            self.assertEqual(__version__, '0.11.2')
+            self.assertEqual(__version__, '0.12.0')
             self.assertIn(__version__,stream.getvalue())
 
     def test_start_banner_lists_only_loaded_modules(self):

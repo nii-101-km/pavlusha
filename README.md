@@ -5,8 +5,8 @@
 </p>
 
 Pavlusha is a project agent powered by a local or remote model API. This checkout
-is version 0.11.2 and uses an event-driven kernel and trusted, pluggable
-Python modules. See the [0.11.2 notes](docs/release-0.11.2.md) and the
+is version 0.12.0 and uses an event-driven kernel and trusted, pluggable
+Python modules. See the [0.12.0 notes](docs/release-0.12.0.md) and the
 limitations below.
 
 ## Requirements and installation
