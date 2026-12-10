@@ -145,10 +145,13 @@ class ProjectState:
             model.validate_persisted_project_state(project)
             updated = copy.deepcopy(self.data)
             updated['project'] = copy.deepcopy(project)
-            if (name in ('project_init', 'project_review_complete') and
+            auto_review = name == 'project_update' and result.get('auto_review_complete') is True
+            if (name in ('project_init', 'project_review_complete') or auto_review) and (
                     (updated.get('checkpoint') or {}).get('turn_id') != turn['turn_id']):
                 self.step = turn['turn_id']
-                self.checkpoint(updated, action.get('handoff', '') if name == 'project_review_complete' else '')
+                handoff = (result.get('handoff', '') if auto_review else
+                           action.get('handoff', '') if name == 'project_review_complete' else '')
+                self.checkpoint(updated, model.validate_handoff(handoff))
             self.save(updated)
         from pavlusha_agent.extensions import Event
         self.on_event(Event('turn_completed', self.data['session_id'], turn['turn_id'],
@@ -191,7 +194,8 @@ class ProjectState:
             names, exclusive, ready = (('project_review_complete',) if self.combined_review else ('project_update', 'project_review_complete')), True, False
             message = ('PROJECT STATE REVIEW REQUIRED: ' + review + '. Ordinary tools are isolated. ' +
                        ('Call project_review_complete once with optional changes and a handoff describing the next action; shell will become available after review.' if self.combined_review else
-                        'Record remaining durable changes, then project_review_complete with a brief handoff. Updating State alone does not release the review.'))
+                        'Record remaining durable changes, then project_review_complete with a brief handoff. '
+                        'An unchanged project_update completes the review with an automatic handoff.'))
         else:
             names, exclusive, ready = ('project_update', 'finish'), False, True
             message = ''
@@ -274,12 +278,30 @@ class ProjectState:
                                controls=(Control('stop', arguments['summary'], finished=True),))
             _, values = model.validate_project_action({'action': name, **arguments})
             updated = copy.deepcopy(self.data)
+            auto_review = False
+            reset_requested = False
+            handoff = ''
             if name == 'project_init':
                 updated['project'] = model.initialize_project_state(updated['project'], values,
                     operation_count=updated['operation_count'])
                 self.checkpoint(updated, '')
             elif name == 'project_update':
                 updated['project'] = model.apply_project_changes(updated['project'], values['changes'])
+                before = {k: v for k, v in self.data['project'].items() if k != 'revision'}
+                after = {k: v for k, v in updated['project'].items() if k != 'revision'}
+                if updated['review_reason'] and before == after:
+                    active = next((w for w in updated['project']['work'] if w['status'] == 'ACTIVE'), None)
+                    handoff = ('Automatic checkpoint after an unchanged update. '
+                               'Review the current project state and files before continuing.')
+                    if active:
+                        handoff += ' Active work: ' + active['objective']
+                        if active.get('evidence'):
+                            handoff += '. Evidence: ' + '; '.join(active['evidence'])
+                    handoff = handoff.encode('utf-8')[:model.HANDOFF_MAX_BYTES].decode('utf-8', 'ignore')
+                    reset_requested = updated['review_reason'].startswith('reset:')
+                    updated['project'] = model.complete_review(updated['project'], operation_count=updated['operation_count'])
+                    self.checkpoint(updated, handoff)
+                    auto_review = True
             elif name == 'project_review_complete':
                 if not updated['review_reason']:
                     raise AgentError('no review is required')
@@ -294,9 +316,12 @@ class ProjectState:
                 reset_requested = bool(updated['review_reason'].startswith('reset:'))
                 self.checkpoint(updated, handoff)
             self.save(updated)
-            if name == 'project_review_complete' and reset_requested:
+            if reset_requested:
                 self.want_reset = True
-            return Outcome({'status': 'accepted', 'project_state': copy.deepcopy(updated['project'])})
+            result = {'status': 'accepted', 'project_state': copy.deepcopy(updated['project'])}
+            if auto_review:
+                result.update(auto_review_complete=True, handoff=handoff)
+            return Outcome(result)
         except AgentError as exc:
             return Outcome({'error': 'project_state_rejected', 'detail': str(exc)})
 

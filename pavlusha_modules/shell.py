@@ -19,7 +19,7 @@ class Shell:
                          'its absence does not imply KVM is unavailable on the host. '
                          'For Android use android_check/android_start/android_status when available. '
                          'If running an emulator command in shell, request kvm:true; '
-                         + ('use network:true when sharing ADB with other sandboxes.' if self.host.network else 'host network is not granted by configuration.'))
+                         + ('host network is enabled by configuration.' if self.host.network else 'host network is not granted by configuration.'))
         return replace(contribution, tools=tuple(replace(tool, programmatic=True) for tool in contribution.tools if tool.name == 'shell'),
                        system_instructions=guidance)
 

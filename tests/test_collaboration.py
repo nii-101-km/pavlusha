@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -57,6 +58,53 @@ class CollaborationTests(unittest.TestCase):
         result = tool.invoke({'message': 'Проверь тесты'}, ctx).result
         self.assertTrue(result['sent'])
         self.assertEqual(self.b._read()['messages'][-1]['text'], 'Проверь тесты')
+
+    def test_finish_requires_both_and_new_message_clears_votes(self):
+        self.assertEqual(self.a.authorize_finish()['error'], 'partner_finish_pending')
+        self.assertIn('inkling', self.b.on_event(event('prepare_turn')).message)
+        self.b._send('message', 'One more question')
+        self.assertEqual(self.a.authorize_finish()['error'], 'partner_finish_pending')
+        self.assertIsNone(self.b.authorize_finish())
+        self.assertEqual(self.a._send('message', 'Too late')['error'], 'collaboration_finished')
+        self.assertIsNone(self.a.authorize_finish())
+        self.assertEqual(self.a._propose_plan('New plan', 0)['error'], 'collaboration_finished')
+
+    def test_message_and_vote_are_serialized(self):
+        self.assertEqual(self.a.authorize_finish()['error'], 'partner_finish_pending')
+        removed = threading.Event()
+        proceed = threading.Event()
+        outcome = []
+        def send():
+            sender = Collaboration(self.a.database, 'bonsai', 'inkling')
+            sender.on_event(event('session_started'))
+            def trace(statement):
+                if statement.startswith('DELETE FROM finish_votes'):
+                    removed.set()
+                    proceed.wait(5)
+            sender.connection.set_trace_callback(trace)
+            outcome.append(sender._send('message', 'Not finished yet'))
+            sender.on_event(event('session_stopped', reason='stopped'))
+        worker = threading.Thread(target=send)
+        worker.start()
+        self.assertTrue(removed.wait(5))
+        timer = threading.Timer(0.1, proceed.set)
+        timer.start()
+        try:
+            self.assertEqual(self.b.authorize_finish()['error'], 'partner_finish_pending')
+        finally:
+            proceed.set()
+            timer.cancel()
+            worker.join(5)
+        self.assertTrue(outcome[0]['sent'])
+
+    def test_nudge_interrupts_reasoning_once_and_preserves_message(self):
+        self.b.on_event(event('prepare_turn'))
+        self.a._send('nudge', 'Please check the plan')
+        result = self.b.on_event(event('reasoning_fragment', text='thinking', fragment_index=1))
+        self.assertEqual(result.controls[0].kind, 'interrupt')
+        self.assertEqual(result.controls[0].reason, 'partner nudge received')
+        self.assertIsNone(self.b.on_event(event('reasoning_fragment', text='more', fragment_index=2)))
+        self.assertIn('Please check the plan', self.b.on_event(event('prepare_turn')).message)
 
     def test_shared_plan_requires_partner_and_rejects_stale_changes(self):
         first = self.a._propose_plan('Inkling: tests; Bonsai: code', 0, 0)

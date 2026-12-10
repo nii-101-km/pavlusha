@@ -29,6 +29,15 @@ either agent may choose to review or test existing code, prepare isolated drafts
 offer help, or wait; drafts should state their assumptions and their integration
 should be coordinated. These instructions are not a technical lock on shell actions.
 
+Finishing a session requires both participants to call `finish`. The first call
+records agreement and leaves that agent running. Once the other participant also
+calls `finish`, the first can call it again to finish. Before both have agreed,
+a new partner message or plan proposal clears both agreements. Once both have
+agreed, the collaboration is closed: new messages and plan changes are rejected,
+so the remaining participant can finish without losing the completed agreement.
+An operator can still stop a session.
+Each new collaboration must use a fresh database so old agreements are not reused.
+
 
 Available actions are `partner_send`, `partner_read`, `partner_wait` (1–30 seconds)
 and `partner_close_discussion`. The latter sends a closure **proposal**; it does
@@ -42,7 +51,11 @@ To inspect it, run:
 python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); [print(*r,sep=" | ") for r in c.execute("select id,sender,recipient,kind,body from messages order by id")]' /path/to/collaboration.sqlite
 ```
 
-This is a local experiment. It does not interrupt a partner mid-generation, wake a
+`partner_nudge` sends an urgent message and interrupts an active reasoning stream
+when a reasoning fragment arrives. The partial action is not executed, and the
+partner sees the message on the next turn. It does not interrupt an executing tool.
+
+This is a local experiment. It does not wake a
 finished agent, automatically restart a failed agent, enforce file ownership,
 merge concurrent edits, or enforce two-party approval of a closure proposal.
 Agents are instructed to coordinate file edits, but this is advisory. Limit each

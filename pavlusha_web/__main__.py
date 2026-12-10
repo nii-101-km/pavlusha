@@ -1,0 +1,237 @@
+"""Local web launcher; agent execution remains in a native terminal."""
+import argparse
+import ast
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parent.parent
+PAGE = (Path(__file__).parent / 'index.html').read_text(encoding='utf-8')
+
+class Launcher:
+    def __init__(self, data_dir, terminal='gnome-terminal', config_dirs=None):
+        self.data_dir = Path(data_dir).expanduser().resolve()
+        self.templates = self.data_dir / 'templates'
+        self.sessions = self.data_dir / 'sessions'
+        self.configs = self.data_dir / 'launch-configs'
+        self.terminal = terminal
+        self.config_dirs = [Path(p).expanduser() for p in (config_dirs if config_dirs is not None else [Path.home() / 'pavlusha-dev' / 'configs', ROOT / 'examples'])]
+        self.lock = threading.Lock()
+        self.templates.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.sessions.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.configs.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    def default_config(self):
+        for directory in self.config_dirs:
+            path = directory / 'qwen4.ninfer.config.json'
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+                runtime = data['runtime']
+                if (runtime.get('backend') == 'ninfer' and runtime.get('model') == 'qwen4-35b-a3b'
+                        and isinstance(data.get('modules'), list)):
+                    return str(path.resolve())
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return ''
+
+    def module_catalog(self, config_path):
+        path = Path(config_path).expanduser().resolve()
+        try:
+            config = json.loads(path.read_text(encoding='utf-8'))
+            entries = config['modules']
+            if not isinstance(entries, list) or not all(isinstance(e, dict) and isinstance(e.get('factory'), str) for e in entries):
+                raise ValueError('Invalid module list.')
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError('Could not read modules from the configuration: ' + str(exc)) from exc
+        configured = [e['factory'] for e in entries]
+        catalog = list(dict.fromkeys(configured))
+        for source in sorted((ROOT / 'pavlusha_modules').rglob('*.py')):
+            if '__pycache__' in source.parts:
+                continue
+            try:
+                tree = ast.parse(source.read_text(encoding='utf-8'))
+            except (OSError, SyntaxError, UnicodeError):
+                continue
+            if not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == 'create_extension' for n in tree.body):
+                continue
+            parts = list(source.relative_to(ROOT).with_suffix('').parts)
+            if parts[-1] == '__init__':
+                parts.pop()
+            factory = '.'.join(parts) + ':create_extension'
+            if factory not in catalog:
+                catalog.append(factory)
+        return [{'factory': factory, 'enabled': factory in configured} for factory in catalog]
+
+    def list_templates(self):
+        results = []
+        for path in sorted(self.templates.glob('*.json')):
+            try:
+                item = json.loads(path.read_text(encoding='utf-8'))
+                if isinstance(item, dict):
+                    results.append({'id': path.stem, **item})
+            except (OSError, ValueError):
+                continue
+        return results
+
+    def save_template(self, data):
+        name = str(data.get('name', '')).strip()
+        if not name or len(name) > 120:
+            raise ValueError('Enter a template name (up to 120 characters).')
+        values = self.validate(data, require_task=False)
+        ident = data.get('id') or uuid.uuid4().hex
+        if not isinstance(ident, str) or len(ident) != 32 or any(c not in '0123456789abcdef' for c in ident):
+            raise ValueError('Invalid template ID.')
+        item = {'name': name, **values}
+        with self.lock:
+            path = self.templates / (ident + '.json')
+            temp = self.templates / (ident + '.tmp')
+            temp.write_text(json.dumps(item, ensure_ascii=False, indent=2), encoding='utf-8')
+            os.chmod(temp, 0o600)
+            temp.replace(path)
+        return {'id': ident, **item}
+
+    def validate(self, data, require_task=True):
+        def field(name):
+            v = data.get(name, '')
+            if not isinstance(v, str):
+                raise ValueError('Invalid field format: ' + name)
+            return v.strip()
+        task, config, workdir = field('task'), field('config'), field('workdir')
+        if require_task and not task:
+            raise ValueError('Enter a task.')
+        if not config or not workdir:
+            raise ValueError('Enter a configuration file and a working directory.')
+        config_path = Path(config).expanduser()
+        work_path = Path(workdir).expanduser()
+        if not config_path.is_absolute() or not work_path.is_absolute():
+            raise ValueError('Use absolute paths for the configuration and working directory.')
+        if not config_path.is_file():
+            raise ValueError('Configuration file not found.')
+        try:
+            obj = json.loads(config_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            raise ValueError('Could not read configuration JSON: ' + str(exc)) from exc
+        if not isinstance(obj, dict) or not isinstance(obj.get('runtime'), dict) or not isinstance(obj.get('modules'), list):
+            raise ValueError('The configuration must contain runtime and modules.')
+        modules = data.get('modules')
+        if modules is not None:
+            if not isinstance(modules, list) or not all(isinstance(m, str) for m in modules) or len(modules) != len(set(modules)):
+                raise ValueError('Invalid module selection.')
+            available = {m['factory'] for m in self.module_catalog(config_path)}
+            if not set(modules) <= available:
+                raise ValueError('The selection contains unknown modules; reload the configuration.')
+            if obj['runtime'].get('interactive') is True and 'pavlusha_modules.interactive:create_extension' not in modules:
+                raise ValueError('Interactive mode requires the interactive module. Change the configuration or enable the module.')
+        return {'task': task, 'config': str(config_path.resolve()), 'workdir': str(work_path.resolve()), 'modules': modules}
+
+    def launch(self, data):
+        values = self.validate(data)
+        session = self.sessions / uuid.uuid4().hex
+        work = Path(values['workdir'])
+        if session.is_relative_to(work) or work.is_relative_to(session):
+            raise ValueError('The working directory and session directory must be separate.')
+        # Terminal stays open after completion; the wrapper is fixed code, arguments are never shell-interpolated.
+        config_path = values['config']
+        if values['modules'] is not None:
+            original = Path(config_path)
+            config = json.loads(original.read_text(encoding='utf-8'))
+            existing = {entry['factory']: entry for entry in config['modules']}
+            config['modules'] = [existing.get(name, {'factory': name}) for name in values['modules']]
+            config['module_base_dir'] = str((original.parent / config.get('module_base_dir', '.')).resolve())
+            runtime = config['runtime']
+            if isinstance(runtime.get('llama_server_config'), str):
+                runtime['llama_server_config'] = str((original.parent / Path(runtime['llama_server_config']).expanduser()).resolve())
+            config_path = str(self.configs / (session.name + '.json'))
+            with open(config_path, 'x', encoding='utf-8') as output:
+                os.chmod(config_path, 0o600)
+                json.dump(config, output, ensure_ascii=False, indent=2)
+        command = [self.terminal, '--title=Pavlusha', '--', sys.executable, '-m', 'pavlusha_web.terminal',
+                   '--config', config_path, '--workdir', values['workdir'],
+                   '--session-dir', str(session), '--', values['task']]
+        env = os.environ.copy()
+        env['PYTHONPATH'] = str(ROOT) + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+        try:
+            subprocess.Popen(command, cwd=ROOT, env=env, start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            raise ValueError('Could not open the terminal: ' + str(exc)) from exc
+        return {'session': str(session)}
+
+
+def make_handler(app, token):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+        def reply(self, status, data, content_type='application/json; charset=utf-8'):
+            body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            self.wfile.write(body)
+        def safe_host(self):
+            return self.headers.get('Host', '') in (f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}')
+        def do_GET(self):
+            if not self.safe_host():
+                return self.reply(403, {'error': 'Invalid host.'})
+            if self.path == '/':
+                return self.reply(200, PAGE.replace('__TOKEN__', token).encode(), 'text/html; charset=utf-8')
+            if self.path == '/api/templates':
+                return self.reply(200, {'templates': app.list_templates()})
+            if self.path == '/api/default-config':
+                return self.reply(200, {'default': app.default_config()})
+            return self.reply(404, {'error': 'Not found.'})
+        def do_POST(self):
+            if not self.safe_host() or self.headers.get('X-Pavlusha-Token') != token:
+                return self.reply(403, {'error': 'Access denied.'})
+            origin = self.headers.get('Origin')
+            if origin and urlparse(origin).netloc != self.headers.get('Host'):
+                return self.reply(403, {'error': 'Invalid origin.'})
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if length < 1 or length > 1024 * 1024:
+                    raise ValueError('Invalid request size.')
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError('Invalid request.')
+                if self.path == '/api/templates':
+                    result = app.save_template(data)
+                elif self.path == '/api/modules':
+                    result = {'modules': app.module_catalog(data.get('config', ''))}
+                elif self.path == '/api/launch':
+                    result = app.launch(data)
+                else:
+                    return self.reply(404, {'error': 'Not found.'})
+                self.reply(200, result)
+            except (ValueError, OSError) as exc:
+                self.reply(400, {'error': str(exc)})
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Локальный веб-запуск Павлуши')
+    parser.add_argument('--port', type=int, default=8765)
+    parser.add_argument('--data-dir', default='~/.local/share/pavlusha-web')
+    parser.add_argument('--terminal', default='gnome-terminal')
+    args = parser.parse_args()
+    app = Launcher(args.data_dir, args.terminal)
+    server = ThreadingHTTPServer(('127.0.0.1', args.port), make_handler(app, secrets.token_urlsafe(32)))
+    print(f'Павлуша: http://127.0.0.1:{server.server_port}/', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+if __name__ == '__main__':
+    main()

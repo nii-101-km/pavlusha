@@ -23,9 +23,13 @@ def run_shell(
     timeout: int,
     gpu: bool = False,
     kvm: bool = False,
+    gpu_uuid: str | None = None,
 ) -> ShellResult:
     """Run a bounded sandbox command and return its output before admission checks."""
-    argv = build_bwrap_command(workdir, command, network=network, gpu=gpu, kvm=kvm)
+    options = {'network': network, 'gpu': gpu, 'kvm': kvm}
+    if gpu_uuid is not None:
+        options['gpu_uuid'] = gpu_uuid
+    argv = build_bwrap_command(workdir, command, **options)
     started = time.monotonic()
     process = subprocess.Popen(
         argv,

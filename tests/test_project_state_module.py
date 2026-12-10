@@ -108,6 +108,33 @@ class ProjectStateModuleTests(StateFixture, unittest.TestCase):
         self.assertEqual(self.effects, ['shell', 'shell'])
         self.assertEqual(self.module.data['project']['work'][1]['evidence'], ['SHELL: tests passed'])
 
+    def test_unchanged_review_update_completes_checkpoint(self):
+        update = lambda: reply({'action': 'project_update', 'changes': [
+            {'op': 'update_work', 'id': 'W001', 'status': 'ACTIVE', 'evidence': ['Checked input']} ]})
+        module = ProjectState(review_every=1)
+        runtime = self.runtime([initialize(), shell(), update(), update(), done(), finish()], module=module)
+        self.assertEqual(runtime.run(), 'done')
+        self.assertIn('auto_review_complete', str(runtime.provider.requests[4]['messages']))
+        self.assertEqual(module.data['project']['last_review_operation'], 1)
+        self.assertIn('Checked input', module.data['checkpoint']['handoff'])
+        self.assertIsNone(module.data['review_reason'])
+
+    def test_unchanged_update_completes_requested_reset(self):
+        unchanged = reply({'action': 'project_update', 'changes': [
+            {'op': 'update_work', 'id': 'W001', 'status': 'ACTIVE'}]})
+        runtime = self.runtime([initialize(), shell(), unchanged, done(), finish()], history_high=2)
+        self.assertEqual(runtime.run(), 'done')
+        self.assertEqual(runtime.session.state['context_epoch'], 1)
+        self.assertIn('Automatic checkpoint', self.module.data['checkpoint']['handoff'])
+
+    def test_unchanged_update_without_review_does_not_make_checkpoint(self):
+        unchanged = reply({'action': 'project_update', 'changes': [
+            {'op': 'update_work', 'id': 'W001', 'status': 'ACTIVE'}]})
+        runtime = self.runtime([initialize(), unchanged, done(), finish()])
+        self.assertEqual(runtime.run(), 'done')
+        self.assertEqual(self.module.data['checkpoint']['generation'], 1)
+        self.assertNotIn('auto_review_complete', str(runtime.provider.requests[2]['messages']))
+
     def test_invalid_combined_review_does_not_save_partial_changes_or_release_review(self):
         invalid = reply({'action':'project_review_complete', 'handoff':'Continue.',
                          'changes':[{'op':'update_work','id':'UNKNOWN','status':'DONE'}]})

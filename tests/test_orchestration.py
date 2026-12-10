@@ -7,7 +7,7 @@ from unittest.mock import patch, MagicMock
 
 from pavlusha_agent.core import AgentError, ProcessCleanupError
 from pavlusha_agent.extensions import Event
-from pavlusha_modules.orchestration import Orchestration
+from pavlusha_modules.orchestration import ArishkaDelegation, Orchestration
 
 
 class OrchestrationTests(unittest.TestCase):
@@ -68,6 +68,50 @@ class OrchestrationTests(unittest.TestCase):
             with self.assertRaises(ProcessCleanupError):
                 self.module.delegate({'task': 'test', 'inputs': []}, None)
             self.context['context_snapshots'].restore.assert_not_called()
+
+class AsyncDelegationTests(unittest.TestCase):
+    def test_start_status_and_collect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / 'work'
+            work.mkdir()
+            (work / 'input.txt').write_text('input')
+            manifest = root / 'modules.json'
+            manifest.write_text(json.dumps({'modules': [], 'runtime': {'backend': 'llama-cpp'}}))
+            module = ArishkaDelegation({'modules': str(manifest), 'base_url': 'http://localhost/v1',
+                                        'model': 'child'}, {'workdir': str(work)})
+            module.on_event(Event('session_started', 's', 0, 0, {'session_dir': str(root / 'session')}))
+            process = MagicMock()
+            process.poll.return_value = None
+            with patch('pavlusha_modules.orchestration.shutil.which', return_value='terminal'), \
+                 patch.dict('os.environ', {'DISPLAY': ':1'}), \
+                 patch('pavlusha_modules.orchestration.subprocess.Popen', return_value=process):
+                result = module.start({'task': 'review', 'inputs': ['input.txt']}, None).result
+            child_id = result['child_id']
+            child = root / 'session' / 'children' / child_id
+            self.assertEqual((child / 'work' / 'input.txt').read_text(), 'input')
+            self.assertEqual(module.status({'child_id': child_id}, None).result['status'], 'running')
+            with self.assertRaises(ProcessCleanupError):
+                module.collect({'child_id': child_id, 'paths': ['output.txt']}, None)
+            (child / 'work' / 'output.txt').write_text('done')
+            (child / 'state').mkdir()
+            (child / 'state' / 'session.json').write_text(json.dumps({'status': 'finished'}))
+            (child / 'exit.json').write_text(json.dumps({'exit_code': 0}))
+            self.assertEqual(module.status({'child_id': child_id}, None).result['status'], 'finished')
+            module.collect({'child_id': child_id, 'paths': ['output.txt']}, None)
+            self.assertEqual((work / 'output.txt').read_text(), 'done')
+
+    def test_missing_exit_marker_is_unconfirmed_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            child_id = 'a' * 32
+            (root / 'children' / child_id / 'work').mkdir(parents=True)
+            module = ArishkaDelegation({}, {'workdir': str(root)})
+            module.on_event(Event('session_started', 's', 0, 0, {'session_dir': str(root)}))
+            self.assertEqual(module.status({'child_id': child_id}, None).result['status'], 'unconfirmed')
+            with self.assertRaises(ProcessCleanupError):
+                module.collect({'child_id': child_id, 'paths': ['.']}, None)
+
 
 class TransferTests(OrchestrationTests):
     def child_run(self, change, code=0):

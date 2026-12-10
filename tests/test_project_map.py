@@ -93,6 +93,21 @@ class ProjectMapCacheTests(unittest.TestCase):
             self.assertEqual((result.files, result.parsed, result.reused), (2, 1, 1))
             self.assertIn("pkg/new.py", project_map.text())
 
+    def test_custom_virtualenv_is_excluded_and_removed_from_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "work"
+            env = root / ".venv-local"
+            env.mkdir(parents=True)
+            (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (env / "dependency.py").write_text("x = 2\n", encoding="utf-8")
+            project_map = ProjectMap(root, Path(tmp) / "state/map.json", indexer=CountingIndexer())
+            self.assertEqual(project_map.refresh().files, 2)
+            (env / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+            result = project_map.refresh()
+            self.assertEqual((result.files, result.removed), (1, 1))
+            self.assertIn("app.py", project_map.text())
+            self.assertNotIn("dependency.py", project_map.text())
+
     def test_symlinked_python_file_is_never_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "work"

@@ -228,7 +228,8 @@ class ProjectMap:
             kept_dirs: list[str] = []
             for name in sorted(dirnames):
                 candidate = current_path / name
-                if name in self.ignore_dirs or candidate.is_symlink():
+                if (name in self.ignore_dirs or candidate.is_symlink()
+                        or (candidate / 'pyvenv.cfg').is_file()):
                     continue
                 kept_dirs.append(name)
             dirnames[:] = kept_dirs

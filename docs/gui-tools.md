@@ -55,8 +55,9 @@ schemas also fail at launch. Ubuntu snap Firefox and `/lib/chatgpt` are not used
 {"action":"gui_start","command":"pavlusha-browser http://127.0.0.1:8000","network":true,"delay":8}
 ```
 
-A web server started in a separate shell sandbox needs `network:true` and controller network permission
-so both share host loopback. With `network:false` the GUI has its own loopback: start the server
+A web server started in a separate shell sandbox needs network enabled in the runtime configuration,
+and the GUI must request its separately granted network access, so both share host loopback.
+With `network:false` the GUI has its own loopback: start the server
 and browser in the same `gui_start` command if network sharing is not granted.
 
 The browser helper starts a **private D-Bus session inside bubblewrap**, uses software GTK/WebKit

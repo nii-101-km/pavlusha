@@ -98,7 +98,8 @@ class ShellAccessDiagnosticsTests(unittest.TestCase):
             access = host.shell({'command': 'true'}, None).result['sandbox_access']
             self.assertEqual(access['network_permission'], 'granted' if granted else 'not granted')
             self.assertEqual(access['kvm'], 'not passed to this command')
-            self.assertEqual('retry with network:true' in access['network_hint'], granted)
+            self.assertEqual(access['network'], 'host network shared' if granted else 'isolated network namespace')
+            self.assertNotIn('network:true', access.get('network_hint', ''))
         access = host.shell({'command': 'true', 'network': True, 'kvm': True}, None).result['sandbox_access']
         self.assertEqual(access['kvm'], 'requested for this command')
         self.assertEqual(access['network'], 'host network shared')

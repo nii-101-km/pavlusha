@@ -87,7 +87,7 @@ class EventBoundaryTests(unittest.TestCase):
                 extensions=[host,observer])
             runtime.run()
             turn=next(e.data['turn'] for e in observer.events if e.kind=='turn_completed')
-            self.assertEqual(turn['result']['error'],'network_not_granted')
+            self.assertEqual(turn['result']['error'],'invalid_action')
             self.assertEqual(calls,[])
 
     def test_failed_stop_journal_cannot_skip_module_cleanup(self):

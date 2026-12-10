@@ -494,6 +494,14 @@ class Runtime:
                     outcome = view.invoke(action, context)
                     if not isinstance(outcome, Outcome):
                         raise AgentError('function must return Outcome')
+                    if any(c.kind == 'stop' and c.finished for c in outcome.controls):
+                        for module in self.host.extensions:
+                            guard = getattr(module, 'authorize_finish', None)
+                            if callable(guard):
+                                denial = guard()
+                                if denial is not None:
+                                    outcome = Outcome(denial)
+                                    break
                     if type(outcome.result) is not dict:
                         raise AgentError('tool result must be an object')
                     validate_controls(outcome.controls)
@@ -572,8 +580,9 @@ class Runtime:
             messages.append({'role': 'user', 'content': 'USER REPLY:\n' + self.session.state.pop('pending_user_reply')})
         # A repeated reasoning stream must remain in the audit event above, but
         # must not be fed back into the retry: it can restart the same loop.
-        reasoning_loop = (status == 'generation_interrupted' and
-                          'reasoning repetition detected' in result.get('reasons', ()))
+        reasoning_loop = (status == 'generation_interrupted' and any(
+            reason in result.get('reasons', ()) for reason in
+            ('reasoning repetition detected', 'partner nudge received')))
         if self.recovered_reasoning and status not in ('provider_error', 'generation_interrupted'):
             messages.append({'role': 'user', 'content':
                 'INCOMPLETE REASONING FROM INTERRUPTED GENERATION (working hypotheses; '

@@ -65,7 +65,7 @@ class Orchestration:
         if event.kind == 'session_started':
             self.children = Path(event.data['session_dir']).resolve() / 'children'
             return Contribution(message=(
-                'Use delegate_agent for a sequential child agent. It gets a separate workspace. '
+                'When a child agent would help with the task, delegate_agent can run one sequentially. It gets a separate workspace. '
                 'inputs are paths relative to /work; use "." for the whole workspace. '
                 'Use collect_agent to apply selected changes with conflict detection. '
                 'For programmatic calls, collect_agent requires child_id from delegate_agent: '
@@ -176,23 +176,30 @@ class ArishkaDelegation:
         self.settings, self.context = settings, context
         self.work = Path(context['workdir']).resolve()
         self.children = None
+        self.processes = {}
 
     def on_event(self, event):
         if event.kind == 'session_started':
             self.children = Path(event.data['session_dir']).resolve() / 'children'
-            return Contribution(message=('Call delegate_agent to give a focused task to a local Pavlusha. '
+            return Contribution(message=('A local child agent is available for focused tasks when useful; delegation is optional. '
                 'Each child has a separate workspace. Use collect_agent to apply selected changes with conflict detection. '
                 'For programmatic calls, collect_agent requires child_id from delegate_agent: '
                 'child = call("delegate_agent", task=..., inputs=[]); '
                 'print(child["child_id"], flush=True); '
                 'call("collect_agent", child_id=child["child_id"], paths=[...]). '
+                'start_agent can run a child in the background; agent_status checks its progress. '
+                'The child must finish before collect_agent can transfer files. '
                 'Do not repeat successful delegation just because a later call failed.'), tools=(
                 replace(declare('delegate_agent', 'Run a local child agent and wait for its result.',
                         {'task': TEXT, 'inputs': PATHS}, ('task', 'inputs'), self.delegate), programmatic=True),
+                replace(declare('start_agent', 'Start a local child agent without waiting for it.',
+                        {'task': TEXT, 'inputs': PATHS}, ('task', 'inputs'), self.start), programmatic=True),
+                replace(declare('agent_status', 'Check whether a previously started child has finished.',
+                        {'child_id': TEXT}, ('child_id',), self.status), programmatic=True),
                 replace(declare('collect_agent', 'Apply selected child changes with conflict detection.',
                         {'child_id': TEXT, 'paths': PATHS}, ('child_id', 'paths'), self.collect), programmatic=True)))
 
-    def delegate(self, args, invocation):
+    def _prepare(self, args):
         terminal = shutil.which('gnome-terminal')
         if not terminal or not os.environ.get('DISPLAY'):
             raise AgentError('delegation requires a graphical terminal')
@@ -230,6 +237,56 @@ class ArishkaDelegation:
                '--workdir', str(work), '--session-dir', str(state), '--config', str(child_config), '--', args['task']]
         env = os.environ.copy()
         env.pop('PAVLUSHA_API_KEY', None)
+        return child_id, child, state, cmd, env
+
+    def start(self, args, invocation):
+        child_id, child, state, cmd, env = self._prepare(args)
+        try:
+            process = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            raise AgentError(f'could not start child terminal: {exc}') from exc
+        self.processes[child_id] = process
+        return Outcome({'child_id': child_id, 'status': 'started'})
+
+    def status(self, args, invocation):
+        child_id = args['child_id']
+        if len(child_id) != 32 or any(c not in '0123456789abcdef' for c in child_id):
+            raise AgentError('invalid child ID')
+        child = self.children / child_id
+        root = child / 'work'
+        if child.is_symlink() or root.is_symlink() or not root.resolve().is_relative_to(self.children.resolve()):
+            raise AgentError('unsafe child workspace')
+        if not root.is_dir():
+            raise AgentError('unknown child')
+        marker = child / 'exit.json'
+        if not marker.exists():
+            process = self.processes.get(child_id)
+            if process is not None and process.poll() is None:
+                return Outcome({'child_id': child_id, 'status': 'running'})
+            return Outcome({'child_id': child_id, 'status': 'unconfirmed',
+                            'detail': 'Child completion has not been confirmed.'})
+        try:
+            exit_code = json.loads(marker.read_text())['exit_code']
+            if type(exit_code) is not int:
+                raise ValueError('invalid exit code')
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise AgentError(f'cannot read child result: {exc}') from exc
+        try:
+            session = json.loads((child / 'state' / 'session.json').read_text())
+        except (OSError, ValueError):
+            session = {'status': 'unknown'}
+        summary = ''
+        journal = child / 'state' / 'events.jsonl'
+        for line in journal.read_text().splitlines() if journal.exists() else []:
+            entry = json.loads(line)
+            if entry.get('kind') == 'turn_completed' and entry.get('stop'):
+                summary = str(entry.get('result', {}).get('summary', ''))
+        return Outcome({'child_id': child_id, 'status': 'failed' if exit_code else session.get('status', 'unknown'),
+                        'exit_code': exit_code, 'summary': summary, 'process_stopped': True})
+
+    def delegate(self, args, invocation):
+        child_id, child, state, cmd, env = self._prepare(args)
         try:
             result = subprocess.run(cmd, check=False, env=env)
         except BaseException as exc:

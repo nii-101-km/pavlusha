@@ -1,5 +1,8 @@
 """Shared bubblewrap policy, independent of controller and toolkits."""
 import os
+import re
+import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 def _existing_system_paths() -> list[str]:
@@ -8,10 +11,26 @@ def _existing_system_paths() -> list[str]:
     return [path for path in candidates if os.path.exists(path)]
 
 
-def _nvidia_compute_devices() -> list[Path]:
+def _nvidia_compute_devices(gpu_uuid: str | None = None) -> list[Path]:
     """Only compute nodes, freshly discovered; never mount the host /dev directory."""
     gpus = sorted(path for path in Path("/dev").glob("nvidia[0-9]*")
                   if path.name[6:].isascii() and path.name[6:].isdigit())
+    if gpu_uuid is not None:
+        if not re.fullmatch(r'GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', gpu_uuid):
+            raise ValueError('gpu_uuid must be a full NVIDIA GPU UUID')
+        try:
+            result = subprocess.run(['nvidia-smi', '-q', '-x', '-i', gpu_uuid],
+                                    capture_output=True, text=True, check=True, timeout=10)
+            parsed = ET.fromstring(result.stdout)
+            matches = [node for node in parsed.findall('gpu')
+                       if (node.findtext('uuid') or '').strip().lower() == gpu_uuid.lower()]
+            minor = (matches[0].findtext('minor_number') or '').strip() if len(matches) == 1 else ''
+            if not minor.isascii() or not minor.isdigit():
+                raise ValueError('configured GPU UUID was not found uniquely')
+            selected = Path('/dev/nvidia' + minor)
+            gpus = [path for path in gpus if path == selected]
+        except (OSError, subprocess.SubprocessError, ET.ParseError) as exc:
+            raise OSError(f'cannot resolve configured GPU UUID: {exc}') from exc
     if not gpus:
         raise OSError("GPU access requested but no numbered NVIDIA device nodes are present")
     devices = [Path("/dev/nvidiactl"), Path("/dev/nvidia-uvm"), *gpus]
@@ -28,7 +47,10 @@ def build_bwrap_command(
     network: bool,
     gpu: bool = False,
     kvm: bool = False,
+    gpu_uuid: str | None = None,
 ) -> list[str]:
+    if gpu_uuid is not None and not gpu:
+        raise ValueError('gpu_uuid requires GPU access')
     args = [
         "bwrap",
         "--die-with-parent",
@@ -61,7 +83,7 @@ def build_bwrap_command(
         "--dev", "/dev",
     ]
     if gpu:
-        for path in _nvidia_compute_devices():
+        for path in _nvidia_compute_devices(gpu_uuid):
             args += ["--dev-bind", str(path), str(path)]
     if kvm:
         device = Path('/dev/kvm')
@@ -82,6 +104,8 @@ def build_bwrap_command(
         "--setenv", "PIP_CACHE_DIR", "/work/.cache/pip",
         "--setenv", "NPM_CONFIG_CACHE", "/work/.cache/npm",
         "--setenv", "DEBIAN_FRONTEND", "noninteractive",
-        "/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-lc", shell_command,
     ]
+    if gpu_uuid is not None:
+        args += ['--setenv', 'CUDA_VISIBLE_DEVICES', gpu_uuid]
+    args += ['/bin/bash', '--noprofile', '--norc', '-o', 'pipefail', '-lc', shell_command]
     return args

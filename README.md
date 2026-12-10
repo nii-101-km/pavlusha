@@ -1,7 +1,7 @@
 # P.A.V.L.U.S.H.A.
 
 <p align="center">
-  <img src="assets/pavlusha.png" alt="P.A.V.L.U.S.H.A. mascot holding a jar of jam" width="280">
+  <img src="assets/pavlusha.png" alt="P.A.V.L.U.S.H.A. mascot eating at a table" width="280">
 </p>
 
 Pavlusha is a project agent powered by a local or remote model API. This checkout
@@ -37,6 +37,9 @@ Check the version in the environment with `python agent.py --version` or
 run the commands from the project checkout.
 
 ## Running Pavlusha
+
+For a local browser-based launch form and reusable templates, see the
+[web launcher guide](docs/web-launcher.md). Agent activity remains in a terminal.
 
 Use `./run-pavlusha.sh` to run the project with its prepared Python environment.
 It uses an active virtual environment or the project’s `.venv`; set
@@ -88,6 +91,11 @@ establish compatibility with other models or validate every module in every run.
 Browser and Expert require separate configuration. The Perplexity setup requires
 an API key and a running local server for the child.
 
+For `shell`, `shell_released`, and `shell_gpu`, network access is determined by
+`runtime.network` in the assembly configuration. When enabled, their sandbox
+commands share the host network, including loopback. GUI and background process
+modules have their own network settings.
+
 The experimental NInfer adapter connects to a separately started NInfer-all
 server. Start it with structured output enabled and explicitly configure the
 model alias and context budget. The adapter connects to the running server and
@@ -96,6 +104,20 @@ for sequential delegation require explicit configuration and exclusive server
 use. See [NInfer setup and validation](docs/ninfer.md).
 
 The optional [Android emulator module](docs/android9.md) provides session-owned Android 9 testing.
+
+For a workload on a separate NVIDIA GPU, configure `gpu_shell` with the full GPU
+UUID shown by `nvidia-smi -L`:
+
+```json
+{"factory": "pavlusha_modules.gpu_shell:create_extension",
+ "settings": {"gpu_uuid": "GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"}}
+```
+
+This adds `shell_gpu`, which runs a bounded sandbox command on that GPU without
+unloading the Worker. Choose a GPU distinct from the Worker's GPU. The sandbox
+mounts the selected numbered NVIDIA device and sets `CUDA_VISIBLE_DEVICES` to its
+UUID. The workload still needs its dependencies and model files in the sandbox.
+The existing `shell_released` action remains available for managed Workers.
 
 Modules are trusted Python code and are not sandboxed. `agent.py` runs a minimal
 composition with its own CLI. Both entry points support `--help`.
