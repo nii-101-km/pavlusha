@@ -6,7 +6,7 @@ import copy
 import json
 import re
 import urllib.error
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import uuid4
 import urllib.request
 
@@ -41,15 +41,25 @@ def ninfer_error(detail, *, status=None):
 class NInferAdapter(ChatProvider):
     """Use the documented OpenAI transport for an attached NInfer server."""
     backend_name = 'ninfer'
+    strict_action_tool = False
 
     @classmethod
     def add_backend_arguments(cls, parser):
+        parser.add_argument('--ninfer-strict-action-tool', action='store_true',
+                            help='Submit Worker actions as strict NInfer function calls (Mistral Nano)')
         parser.add_argument('--ninfer-snapshots', action='store_true',
                             help='Enable NInfer slot snapshots on an exclusively used server')
 
     @classmethod
     def configure_options(cls, provider, args, storage=None):
         provider.ninfer_snapshots = args.ninfer_snapshots
+        provider.strict_action_tool = getattr(args, 'ninfer_strict_action_tool', False)
+
+    @classmethod
+    def validate_inactive_options(cls, args):
+        if getattr(args, 'ninfer_strict_action_tool', False):
+            raise AgentError('--ninfer-strict-action-tool requires the ninfer backend')
+
     # Keep the preview disabled until the live presentation is refined.
     live_content_deltas = False
     decode_error = staticmethod(ninfer_error)
@@ -77,11 +87,84 @@ class NInferAdapter(ChatProvider):
             index += 1
         return prepared
 
+    @staticmethod
+    def _action_history(messages):
+        """Render prior TaskLoop actions as examples of the same native function."""
+        prefix = "RESULT:\n"
+        history = copy.deepcopy(messages)
+        for index, (assistant, result) in enumerate(zip(history, history[1:])):
+            payload = result.get("content")
+            arguments = assistant.get("content")
+            if (assistant.get("role") != "assistant" or result.get("role") != "user"
+                    or not isinstance(payload, str) or not payload.startswith(prefix)
+                    or not isinstance(arguments, str) or assistant.get("tool_calls")):
+                continue
+            try:
+                action = json.loads(arguments)
+                value = json.loads(payload[len(prefix):])
+            except ValueError:
+                continue
+            if not (isinstance(action, dict) and isinstance(action.get("action"), str)
+                    and isinstance(value, dict)):
+                continue
+            call_id = f"p{index:08d}"
+            fn = dict(name="submit_action", arguments=arguments)
+            assistant.update(content="", tool_calls=[dict(id=call_id, type="function", function=fn)])
+            result.update(role="tool", tool_call_id=call_id, content=payload[len(prefix):])
+        return history
+
+    def _submit_action(self, messages, response_format, **kwargs):
+        # NInfer's Mistral grammar suppresses reasoning with response_format and
+        # rejects a forced tool_choice with reasoning. Let it choose, then require
+        # exactly one complete call. No tool is run here.
+        if kwargs.get("tools") is not None or kwargs.get("tool_choice") is not None:
+            raise AgentError("Cannot mix the action wrapper with other tools")
+        instruction = ('Use the submit_action function exactly once per turn to submit the JSON action. '
+                       'Use it for finish too. Do not write a separate answer.')
+        messages = self._action_history(messages)
+        if messages and messages[0].get('role') == 'system' and isinstance(messages[0].get('content'), str):
+            messages[0]['content'] += '\n' + instruction
+        else:
+            messages.insert(0, dict(role='system', content=instruction))
+        schema = self._compatible_format(response_format)["json_schema"]["schema"]
+        function = dict(name="submit_action", description="Submit exactly one action.",
+                        parameters=schema, strict=True)
+        turn = super().worker_completion(messages,
+                                         tools=[dict(type="function", function=function)],
+                                         tool_choice="auto", **kwargs)
+        if turn.finish_reason == "length":
+            # Never continue a partial function call as plain assistant content.
+            raise AgentError("Incomplete action discarded")
+        calls = turn.tool_calls or []
+        if turn.finish_reason != "tool_calls" or len(calls) != 1 or turn.content.strip():
+            raise AgentError("Expected one complete submit_action call and no separate text")
+        call = calls[0]
+        fn = call.get("function")
+        if (call.get("type") != "function" or not isinstance(fn, dict)
+                or fn.get("name") != "submit_action" or not isinstance(fn.get("arguments"), str)):
+            raise AgentError("Invalid submit_action call")
+        # The normal text extractor accepts JSON surrounded by prose. Function
+        # arguments must instead be a single object before runtime validation.
+        try:
+            action = json.loads(fn['arguments'])
+        except ValueError as exc:
+            raise AgentError('Malformed submit_action arguments') from exc
+        if not isinstance(action, dict) or not isinstance(action.get('action'), str):
+            raise AgentError('Missing submit_action action')
+        # Runtime checks the original schema and current tool permissions.
+        return replace(turn, content=fn["arguments"], tool_calls=[], finish_reason="stop")
+
     def worker_completion(self, messages, **kwargs):
         # Invalidate first: a failed/interrupted request must not leave an old
         # session identity looking like the current Worker context.
         self._worker_slot = None
-        turn = super().worker_completion(self.prepare_messages(messages), **kwargs)
+        prepared = self.prepare_messages(messages)
+        fmt = kwargs.get("response_format") or {}
+        if (self.strict_action_tool and fmt.get("type") == "json_schema"
+                and fmt.get("json_schema", {}).get("name") == "worker_action"):
+            turn = self._submit_action(prepared, **kwargs)
+        else:
+            turn = super().worker_completion(prepared, **kwargs)
         slot, digest = turn.cache_slot, turn.cache_digest
         if type(slot) is int and slot >= 0 and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{16}', digest):
             self._worker_slot = (slot, digest)

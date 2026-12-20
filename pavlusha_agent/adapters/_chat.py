@@ -171,7 +171,7 @@ class ChatProvider:
         }
         if response_format is not None:
             payload["response_format"] = response_format
-        if reasoning_effort is not None:
+        if reasoning_effort not in (None, "server"):
             payload["reasoning_effort"] = reasoning_effort
         if tools is not None:
             payload["tools"] = tools
@@ -246,7 +246,7 @@ class ChatProvider:
             "stream_options": {"include_usage": True},
         }
         if response_format is not None: payload["response_format"] = response_format
-        if reasoning_effort is not None: payload["reasoning_effort"] = reasoning_effort
+        if reasoning_effort not in (None, "server"): payload["reasoning_effort"] = reasoning_effort
         if tools is not None: payload["tools"] = tools
         if tool_choice is not None: payload["tool_choice"] = tool_choice
         request = urllib.request.Request(

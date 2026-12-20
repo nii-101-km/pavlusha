@@ -5,8 +5,8 @@
 </p>
 
 Pavlusha is a project agent powered by a local or remote model API. This checkout
-is version 0.12.0 and uses an event-driven kernel and trusted, pluggable
-Python modules. See the [0.12.0 notes](docs/release-0.12.0.md) and the
+is version 0.13.0 and uses an event-driven kernel and trusted, pluggable
+Python modules. See the [0.13.0 notes](docs/release-0.13.0.md) and the
 limitations below.
 
 ## Requirements and installation
@@ -82,19 +82,43 @@ Protect the session directory using your operating system's permissions; Pavlush
 does not itself enforce a private mode on a supplied directory or every session file.
 Do not publish session logs or place secrets in tool arguments.
 
-Examples cover Liquid, Qwen, Ornith, Inkling and Perplexity with a local child agent.
+Examples cover Glimmer, Mistral NemoChonk, Liquid, Qwen, Ornith, Inkling and Perplexity with a local child agent.
 The example model configurations and their adapters and modules are:
 
 | Model / setup | Adapter | Example configuration | Modules |
 | --- | --- | --- | --- |
 | Qwen3.8-27B | `llama-cpp` | [qwen.native.config.json](examples/qwen.native.config.json) | Shell, Project State, Project Map, Images, Processes, GUI, GPU Shell, Loop Detection, Interactive |
 | Qwen4-35B-A3B | `ninfer` | [qwen4.ninfer.config.json](examples/qwen4.ninfer.config.json) | Same module set as Qwen; attached server |
+| Glimmer 1.5 30B | `llama-cpp` | [glimmer.task.config.json](examples/glimmer.task.config.json) | Same module set as Qwen; attached server |
+| Mistral NemoChonk 95B | `ninfer` | [nemochonk.task.config.json](examples/nemochonk.task.config.json) | Same module set as Qwen; attached server |
+| Qwen4-35B-A3B (Task) | `ninfer` | [qwen4.task.config.json](examples/qwen4.task.config.json) | Same module set as Qwen; attached server |
 | Ornith-1.5-35B-A3B | `llama-cpp` | [ornith.config.json](examples/ornith.config.json) | Shell, Project State, Loop Detection |
 | Inkling 2 Mini | `ninfer` | [inkling.ninfer.config.json](examples/inkling.ninfer.config.json) | Same module set as Qwen; attached server |
 | LFM3-1.7B (Liquid) | `llama-cpp` | [liquid.cpu.config.json](examples/liquid.cpu.config.json) | Shell, Finish, Loop Detection, Token Window |
 | Perplexity parent with local child | `perplexity-agent` | [arishka-pavlusha.config.json](examples/arishka-pavlusha.config.json) | Shell, Finish, Orchestration, Interactive |
 
-These examples reflect configurations used for local experiments; they do not
+Select a **Local task profile** in the launcher or pass its file to `--config`.
+The launcher prefers matching files in `~/pavlusha-dev/configs` over bundled examples.
+Start the server separately with a context of at least 32768 tokens per slot.
+Use llama.cpp with alias `glimmer` on port 18087 and `--reasoning-effort medium`,
+or NInfer with structured output and alias `nano` on 18081 or `qwen4-35b-a3b` on 8080.
+These three Pavlusha task profiles use temperature 0 and up to 8192 output tokens.
+The profiles explicitly request reasoning effort `medium` for Glimmer, `high` for
+Mistral NemoChonk and `medium` for Qwen4. Review enabled tools before launch.
+
+The NemoChonk task profile enables `"ninfer_strict_action_tool": true`
+(`--ninfer-strict-action-tool` for the agent CLI). Start NInfer with
+`--structured-output`. A JSON response format can suppress Mistral reasoning.
+This option sends the Worker schema as one strict `submit_action` function
+with automatic selection. The adapter pairs previous calls with their results
+and accepts exactly one complete call per step. Pavlusha still checks the
+original schema and active tools. Plain text or multiple calls stop the step.
+Omit this setting to keep the default JSON response format.
+
+For Chat Completions adapters, `"reasoning_effort": "server"` omits the request
+field so the server chooses its setting. The original Qwen4 default keeps `xhigh`.
+
+These examples do not
 establish compatibility with other models or validate every module in every run.
 Browser and Expert require separate configuration. The Perplexity setup requires
 an API key and a running local server for the child.

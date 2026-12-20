@@ -16,6 +16,63 @@ class NInferAdapterTests(unittest.TestCase):
         self.adapter = ChatProvider('http://127.0.0.1:8080/v1', 'inkling-test', '', 10, .1, 256,
                                     backend='ninfer')
 
+    def test_strict_action_tool_stream_preserves_usage_and_returns_one_action(self):
+        self.adapter.strict_action_tool = True
+        schema = {"type": "json_schema", "json_schema": {"name": "worker_action", "strict": True,
+                  "schema": {"type": "object", "minProperties": 1}}}
+        deltas = [
+            {"reasoning_content": "check"},
+            {"tool_calls": [{"index": 0, "type": "function",
+                             "function": {"name": "submit_action", "arguments": '{"action":'}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": '"finish"}'}}]},
+        ]
+        chunks = [{"choices": [{"delta": d}]} for d in deltas]
+        chunks.append({"choices": [{"delta": {}, "finish_reason": "tool_calls"}],
+                       "usage": {"completion_tokens_details": {"reasoning_tokens": 9}}})
+        wire = "".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n"
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(wire.encode())) as send:
+            turn = self.adapter.worker_completion([], response_format=schema, reasoning_effort="high", on_delta=lambda *args: None)
+        body = json.loads(send.call_args.args[0].data)
+        self.assertNotIn("response_format", body)
+        self.assertEqual(body["reasoning_effort"], "high")
+        self.assertEqual(body["tool_choice"], "auto")
+        fn = body["tools"][0]["function"]
+        self.assertTrue(fn["strict"])
+        self.assertEqual(fn["name"], "submit_action")
+        self.assertEqual(fn["parameters"], {"type": "object"})
+        self.assertIn("minProperties", schema["json_schema"]["schema"])
+        self.assertEqual((turn.content, turn.finish_reason, turn.tool_calls), ('{"action":"finish"}', "stop", []))
+        self.assertEqual((turn.reasoning_content, turn.reasoning_tokens), ("check", 9))
+
+    def test_action_history_preserves_reasoning_and_pairs_results(self):
+        action = '{"action":"read_file","path":"stock.txt"}'
+        history = [{"role": "user", "content": "read stock"},
+                   {"role": "assistant", "content": action, "reasoning_content": "check"},
+                   {"role": "user", "content": 'RESULT:\n{"qty":5}'},
+                   {"role": "assistant", "content": "Done"},
+                   {"role": "user", "content": 'RESULT:\n{"qty":6}'}]
+        converted = self.adapter._action_history(history)
+        call = converted[1]["tool_calls"][0]
+        self.assertEqual(call["function"], {"name": "submit_action", "arguments": action})
+        self.assertEqual(converted[1]["reasoning_content"], "check")
+        self.assertEqual(converted[2], dict(role="tool", tool_call_id=call["id"], content='{"qty":5}'))
+        self.assertEqual(converted[3:], history[3:])
+        self.assertEqual(history[1]["content"], action)
+        self.assertEqual(history[2]["role"], "user")
+
+    def test_strict_action_tool_rejects_ambiguous_or_incomplete_calls(self):
+        self.adapter.strict_action_tool = True
+        fmt = {"type": "json_schema", "json_schema": {"name": "worker_action", "schema": {}}}
+        call = {"type": "function", "function": {"name": "submit_action", "arguments": "{}"}}
+        for calls, text, reason in (([dict(call, function={"name": "submit_action", "arguments": '{}{}'})], "", "tool_calls"),
+                                    ([], "{}", "stop"), ([call, call], "", "tool_calls"),
+                                    ([call], "extra", "tool_calls"), ([call], "", "length"),
+                                    ([dict(call, function={"name": "shell", "arguments": "{}"})], "", "tool_calls")):
+            reply = {"choices": [{"message": {"content": text, "tool_calls": calls}, "finish_reason": reason}]}
+            with self.subTest(reply=reply), patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())):
+                with self.assertRaises(AgentError):
+                    self.adapter.worker_completion([], response_format=fmt)
+
     def test_existing_reasoning_history_uses_assistant_field(self):
         history = [
             {'role': 'user', 'content': 'TASK:\nExample'},

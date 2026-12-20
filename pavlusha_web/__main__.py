@@ -41,6 +41,18 @@ class Launcher:
                 continue
         return ''
 
+    def task_profiles(self):
+        profiles = {}
+        for name, label in (('glimmer', 'Glimmer 1.5 30B · llama.cpp'),
+                            ('nemochonk', 'Mistral NemoChonk 95B · NInfer'),
+                            ('qwen4', 'Qwen4 35B · NInfer')):
+            for directory in self.config_dirs:
+                path = directory / f'{name}.task.config.json'
+                if path.is_file():
+                    profiles[label] = str(path.resolve())
+                    break
+        return profiles
+
     def module_catalog(self, config_path):
         path = Path(config_path).expanduser().resolve()
         try:
@@ -188,7 +200,7 @@ def make_handler(app, token):
             if self.path == '/api/templates':
                 return self.reply(200, {'templates': app.list_templates()})
             if self.path == '/api/default-config':
-                return self.reply(200, {'default': app.default_config()})
+                return self.reply(200, {'default': app.default_config(), 'profiles': app.task_profiles()})
             return self.reply(404, {'error': 'Not found.'})
         def do_POST(self):
             if not self.safe_host() or self.headers.get('X-Pavlusha-Token') != token:
