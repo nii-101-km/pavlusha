@@ -1,0 +1,16 @@
+{
+  "modules": [
+    {
+      "factory": "android9",
+      "settings": {
+        "env_dir": ".android-env",
+        "avd": "tv28",
+        "allow_network": true,
+        "allow_kvm": true,
+        "allow_device_changes": false
+      }
+    },
+    {"factory": "loop_detection"},
+    {"factory": "finish"}
+  ]
+}

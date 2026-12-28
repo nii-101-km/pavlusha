@@ -1,0 +1,10 @@
+{
+  "modules": [
+    {"factory": "filesystem"},
+    {"factory": "collaboration", "settings": {
+      "database": "pair.sqlite",
+      "participant": "alice",
+      "partner": "bob"
+    }}
+  ]
+}

@@ -1,230 +1,200 @@
 import json
-import shlex
-from pathlib import Path
-import shutil
+import os
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from pavlusha_agent.core import ProviderTurn
-from pavlusha_agent.extensions import Contribution, Event, Outcome, Tool
-from pavlusha_agent.runtime import Runtime
-from pavlusha_modules.programmatic import create_extension
+from pavcore import ModelModule
+from pavcore.types import ProcessCleanupError, ProviderTurn
 
+from pavlusha.assembly import assemble
+from pavlusha.services.programmatic import ProgramLimits
 
-def reply(action):
-    return ProviderTurn(json.dumps(action), '', 'stop')
-
-
-class Provider:
-    def __init__(self, actions): self.actions = iter(actions)
-    def worker_completion(self, messages, **kwargs): return reply(next(self.actions))
+IMPORT = "from pavlusha_tools import call\n"
+FINISH = dict(action="finish", summary="done")
 
 
-class Sample:
-    name = 'sample'
-    def __init__(self): self.called = []
-    def on_event(self, event):
-        if event.kind != 'session_started': return None
-        schema = {'type': 'object', 'properties': {'value': {'type': 'integer'}},
-                  'required': ['value'], 'additionalProperties': False}
-        def handler(args, context):
-            self.called.append(args['value'])
-            return Outcome({'value': args['value'] * 2})
-        return Contribution(tools=(Tool('double', 'Double a number.', schema, handler, programmatic=True),
-                                   Tool('hidden', 'Not available to programs.', schema, handler)))
-
-
-class Done:
-    name = 'done'
-    def on_event(self, event):
-        if event.kind == 'session_started':
-            from pavlusha_agent.extensions import Control
-            return Contribution(tools=(Tool('finish', 'Finish.', {'type': 'object', 'properties': {},
-                'required': [], 'additionalProperties': False}, lambda a,c: Outcome({'ok': True},
-                controls=(Control('stop', 'done', finished=True),))),))
-
-
-class ProgrammaticTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not shutil.which('bwrap'):
-            raise unittest.SkipTest('bubblewrap unavailable')
-        test = subprocess.run(['bwrap', '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--', '/bin/true'],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if test.returncode:
-            raise unittest.SkipTest('bubblewrap namespaces unavailable')
-
+class ProgramTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        (self.root/'work').mkdir()
-        self.sample = Sample()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name) / "work"
+        self.work.mkdir()
+        self.session = self.work.parent / "session"
 
-    def run_program(self, code, allowed):
-        module = create_extension(settings={'allowed_tools': allowed, 'timeout_seconds': 5},
-                                  context={'workdir': str(self.root/'work')})
-        runtime = Runtime(Provider([{'action': 'execute_program', 'code': code}, {'action': 'finish'}]),
-                          task='test', session_dir=self.root/'session',
-                          extensions=[self.sample, module, Done()])
-        self.assertEqual(runtime.run(), 'done')
-        return runtime.session.completed_turns()[0]
+    def worker_completion(self, messages, **options):
+        self.messages = messages
+        return ProviderTurn(json.dumps(next(self.steps)), "", "stop")
 
-    def test_calls_opted_in_tool_and_journals(self):
-        turn = self.run_program('from pavlusha_tools import call\nprint(call("double", value=21)["value"])', ['double'])
-        self.assertEqual(turn['result']['status'], 'completed')
-        self.assertEqual(turn['result']['output'].strip(), '42')
-        self.assertEqual(self.sample.called, [21])
-        journal = (self.root/'session/events.jsonl').read_text()
-        self.assertIn('programmatic_call_started', journal)
-        self.assertIn('programmatic_call_completed', journal)
+    def agent(self, **options):
+        return assemble(ModelModule(self), self.work, self.session, "test", project=False, **options)
 
-    def test_saved_python_file_runs_in_new_session_with_allowlist_and_journal(self):
-        from pavlusha_modules.shell import Shell
-        from pavlusha_agent.basic_host import BasicHost
-        work=self.root/'work'
-        scenario='''# Pavlusha scenario
-# Description: check project files
-from pavlusha_tools import call
-result = call("shell", command="printf SCENARIO_OK")
-print("allowed:", result["stdout"])
-try:
-    call("double", value=5)
-except Exception as exc:
-    print("denied:", exc)
-'''
-        # A normal agent tool saves the reusable file in the project workspace.
-        first=Runtime(Provider([{'action':'shell','command':'printf %s '+shlex.quote(scenario)+' > check_project.py'},
-                                {'action':'finish','summary':'saved'}]),
-                      task='save scenario',session_dir=self.root/'session-save',
-                      extensions=[BasicHost(work)])
-        self.assertEqual(first.run(),'saved')
-        self.assertEqual((work/'check_project.py').read_text(),scenario)
-        # A fresh session executes the existing file through the programmatic gateway.
-        program=create_extension(settings={'allowed_tools':['shell'],'timeout_seconds':10},
-                                 context={'workdir':str(work)})
-        code="exec(compile(open('/work/check_project.py', encoding='utf-8').read(), '/work/check_project.py', 'exec'))"
-        second=Runtime(Provider([{'action':'execute_program','code':code},{'action':'finish'}]),
-                       task='reuse scenario',session_dir=self.root/'session-reuse',
-                       extensions=[Shell(work),self.sample,program,Done()])
-        self.assertEqual(second.run(),'done')
-        turn=second.session.completed_turns()[0]
-        self.assertEqual(turn['result']['status'],'completed')
-        self.assertIn('allowed: SCENARIO_OK',turn['result']['output'])
-        self.assertIn('denied: tool unavailable',turn['result']['output'])
-        self.assertEqual(self.sample.called,[])
-        entries=[json.loads(line) for line in (self.root/'session-reuse/events.jsonl').read_text().splitlines()]
-        starts=[entry for entry in entries if entry.get('kind')=='programmatic_call_started']
-        ends=[entry for entry in entries if entry.get('kind')=='programmatic_call_completed']
-        self.assertEqual([entry['action']['action'] for entry in starts],['shell'])
-        self.assertEqual([entry['action']['action'] for entry in ends],['shell'])
-        self.assertTrue(any('check_project.py' in json.dumps(entry) for entry in entries))
+    def program(self, code, allowed=(), *, settings=None, **options):
+        self.steps = iter([dict(action="execute_program", code=code), FINISH])
+        config = dict(allowed_tools=allowed, **(settings or {}))
+        with self.agent(programmatic=config, **options) as agent:
+            self.assertEqual(agent.chat("test"), "done")
+            history = agent.session.read_history()
+            self.assertEqual(
+                [t["action"]["action"] for t in history if t["action"]], ["execute_program", "finish"]
+            )
+            return history[0]["result"]["value"]
 
-    def test_config_and_owner_both_must_allow(self):
-        code = '''from pavlusha_tools import call
-for name in ("double", "hidden", "finish"):
-    try: call(name, value=1)
-    except Exception: print(name, "denied")
-'''
-        turn = self.run_program(code, ['hidden', 'finish'])
-        self.assertEqual(turn['result']['status'], 'completed')
-        self.assertEqual(self.sample.called, [])
-        for name in ('double', 'hidden', 'finish'):
-            self.assertIn(name + ' denied', turn['result']['output'])
+    def test_settings(self):
+        with self.agent() as agent:
+            self.assertNotIn("programmatic", agent.modules)
+        for settings in (
+            dict(allowed_tools=["shell", "shell"]),
+            dict(allowed_tools=["execute_program"]),
+            dict(allowed_tools=["finish"]),
+            dict(allowed_tools=["read_file"]),
+            dict(max_calls=True),
+            dict(timeout_seconds=301),
+            dict(output_limit=0),
+            dict(typo=1),
+        ):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                self.agent(programmatic=settings)
 
-    def test_schema_validation_and_timeout(self):
-        turn = self.run_program('from pavlusha_tools import call\ncall("double", value="bad")', ['double'])
-        self.assertEqual(turn['result']['status'], 'failed')
-        self.assertEqual(self.sample.called, [])
+    def test_read_write_and_resume(self):
+        (self.work / "pavlusha_tools.py").write_text("raise Exception('wrong client')")
+        code = (
+            IMPORT
+            + """w = call('write_file', path='тест.txt', text='Привет')
+r = call('read_file', path=w['path'])
+print(r['lines'][0])
+"""
+        )
+        result = self.program(code, ["read_file", "write_file"], filesystem=True, images=True)
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(result["output"], "1: Привет\n")
+        self.assertEqual(result["tool_calls"], 2)
+        self.assertEqual([c["name"] for c in result["calls"]], ["write_file", "read_file"])
+        (self.work / "тест.txt").unlink()
+        with self.agent(resume=True, filesystem=True, images=True, programmatic={}) as agent:
+            self.assertEqual(agent.modules["journal"].finished, "done")
+            self.assertFalse((self.work / "тест.txt").exists())
 
-    def test_program_timeout(self):
-        module = create_extension(settings={'allowed_tools': [], 'timeout_seconds': 1},
-                                  context={'workdir': str(self.root/'work')})
-        runtime = Runtime(Provider([{'action': 'execute_program', 'code': 'import time\ntime.sleep(20)'},
-                                    {'action': 'finish'}]), task='test', session_dir=self.root/'session',
-                          extensions=[module, Done()])
-        self.assertEqual(runtime.run(), 'done')
-        self.assertEqual(runtime.session.completed_turns()[0]['result']['status'], 'timeout')
+    def test_permissions_schema_and_recursion(self):
+        code = (
+            IMPORT
+            + """for name, args in [('write_file',dict(path='bad',text='x')),('finish',dict(summary='done')),
+    ('execute_program',dict(code='print(1)')), ('read_file',dict(path='a',unknown=1)),
+    ('read_file',dict(action='write_file',path='bad',text='x'))]:
+    try: call(name, **args)
+    except RuntimeError: print('denied')
+"""
+        )
+        result = self.program(code, ["read_file"], filesystem=True)
+        self.assertEqual(result["output"], "denied\n" * 5, result)
+        self.assertFalse((self.work / "bad").exists())
+        self.assertEqual([c["status"] for c in result["calls"]], ["rejected"] * 5)
 
-    def test_raw_socket_cannot_bypass_allowlist(self):
-        code = '''import json, socket
-sock=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-sock.connect("/opt/pavlusha/programmatic/rpc.sock")
-sock.sendall((json.dumps({"name":"double","arguments":{"value":3}})+"\\n").encode())
-print(sock.recv(4096).decode())
-'''
-        turn=self.run_program(code, [])
-        self.assertEqual(turn['result']['status'],'completed')
-        self.assertIn('tool unavailable',turn['result']['output'])
-        self.assertEqual(self.sample.called,[])
+    def test_shell_grant(self):
+        code = IMPORT + """print(call('shell',command='printf 42')['stdout'])"""
+        self.assertEqual(self.program(code, ["shell"])["output"], "42\n")
 
-    def test_limit_blocks_additional_tool_side_effects(self):
-        module=create_extension(settings={'allowed_tools':['double'],'timeout_seconds':5,'max_calls':1},
-                                context={'workdir':str(self.root/'work')})
-        code='''from pavlusha_tools import call
-print(call("double", value=1))
-try: call("double", value=2)
-except Exception as e: print(e)
-'''
-        runtime=Runtime(Provider([{'action':'execute_program','code':code},{'action':'finish'}]),
-                        task='test',session_dir=self.root/'session',extensions=[self.sample,module,Done()])
-        self.assertEqual(runtime.run(),'done')
-        self.assertEqual(self.sample.called,[1])
-        self.assertIn('tool call limit exceeded',runtime.session.completed_turns()[0]['result']['output'])
+    def test_network_separate(self):
+        result = self.program("import os; print(os.readlink('/proc/self/ns/net'))", network=True)
+        self.assertEqual(result["status"], "completed")
+        self.assertNotEqual(result["output"].strip(), os.readlink("/proc/self/ns/net"))
 
-class ProgrammaticOrchestrationTests(ProgrammaticTests):
-    def orchestration(self):
-        from pavlusha_modules.orchestration import ArishkaDelegation
-        manifest = self.root / 'child.json'
-        manifest.write_text(json.dumps({'modules': []}))
-        return ArishkaDelegation({'modules': str(manifest), 'base_url': 'http://127.0.0.1:1/v1', 'model': 'test'},
-                                 {'workdir': str(self.root/'work')})
+    def test_nested_timeout(self):
+        code = IMPORT + "call('shell', command='sleep 3 && touch late')"
+        result = self.program(code, ["shell"], settings={"timeout_seconds": 1})
+        self.assertEqual(result["status"], "timeout")
+        self.assertFalse((self.work / "late").exists())
 
-    def make_runtime(self, code, allowed):
-        module = create_extension(settings={'allowed_tools': allowed, 'timeout_seconds': 10},
-                                  context={'workdir': str(self.root/'work')})
-        return Runtime(Provider([{'action': 'execute_program', 'code': code}, {'action': 'finish'}]),
-                       task='test', session_dir=self.root/'session', extensions=[self.orchestration(), module, Done()])
+    def test_keyword_name(self):
+        with patch("pavlusha.services.office.OfficeService.call", return_value={"ok": True}) as office:
+            # Exercise the actual client signature and schema without starting Calc.
+            code = (
+                IMPORT
+                + """call('ods_chart_create', name='price', type='line', anchor='D1',
+sheet='Sheet1',cell_range='A1:B3',path='a.ods',output_path='copy.ods',revision='rev')"""
+            )
+            result = self.program(code, ["ods_chart_create"], office=True)
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(office.call_args.args[1]["name"], "price")
 
-    def test_delegate_and_collect_through_program(self):
-        from unittest.mock import patch
-        from types import SimpleNamespace
-        code = '''from pavlusha_tools import call
-r = call("delegate_agent", task="create output", inputs=[])
-print("status", r["status"], "summary", r["summary"])
-call("collect_agent", child_id=r["child_id"], paths=["result.txt"])
-print("collected")
-'''
-        runtime = self.make_runtime(code, ['delegate_agent', 'collect_agent'])
-        def child(cmd, check, env):
-            work = Path(cmd[cmd.index('--workdir') + 1])
-            state = Path(cmd[cmd.index('--session-dir') + 1])
-            (work/'result.txt').write_text('verified')
-            state.mkdir()
-            (state/'session.json').write_text('{"status":"finished"}')
-            (state/'events.jsonl').write_text(json.dumps({'kind': 'turn_completed', 'stop': True,
-                                                          'result': {'summary': 'success'}}) + '\n')
-            (work.parent/'exit.json').write_text('{"exit_code":0}')
-            return SimpleNamespace(returncode=0)
-        with patch('pavlusha_modules.orchestration.shutil.which', return_value='gnome-terminal'), \
-             patch.dict('os.environ', {'DISPLAY': ':1'}), \
-             patch('pavlusha_modules.orchestration.subprocess.run', side_effect=child):
-            self.assertEqual(runtime.run(), 'done')
-        result = runtime.session.completed_turns()[0]['result']
-        self.assertEqual(result['status'], 'completed')
-        self.assertIn('status finished summary success', result['output'])
-        self.assertEqual((self.root/'work/result.txt').read_text(), 'verified')
+    def test_nested_schemas_are_visible_only_for_granted_tools(self):
+        self.program("print(1)", ["write_file"], filesystem=True)
+        prompt = next(m["content"] for m in self.messages if "exact keyword schemas" in m["content"])
+        schema = json.loads(prompt[prompt.index("{") :])
+        self.assertEqual(list(schema), ["write_file"])
+        self.assertEqual(schema["write_file"]["required"], ["path", "text"])
 
-    def test_unconfirmed_child_preserves_pending_action(self):
-        from unittest.mock import patch
-        from types import SimpleNamespace
-        from pavlusha_agent.core import ProcessCleanupError
-        runtime = self.make_runtime('from pavlusha_tools import call\ncall("delegate_agent", task="test", inputs=[])',
-                                    ['delegate_agent'])
-        with patch('pavlusha_modules.orchestration.shutil.which', return_value='gnome-terminal'), \
-             patch.dict('os.environ', {'DISPLAY': ':1'}), \
-             patch('pavlusha_modules.orchestration.subprocess.run', return_value=SimpleNamespace(returncode=0)):
+    def test_empty_allowlist(self):
+        result = self.program(IMPORT + "call('shell',command='touch missing')")
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse((self.work / "missing").exists())
+
+    def test_call_limit(self):
+        code = (
+            IMPORT
+            + """for path in ('first','second'):
+    call('write_file',path=path,text='ok')
+"""
+        )
+        result = self.program(code, ["write_file"], filesystem=True, settings=dict(max_calls=1))
+        self.assertEqual(result["status"], "call_limit")
+        self.assertTrue((self.work / "first").exists())
+        self.assertFalse((self.work / "second").exists())
+
+    def test_output_limit(self):
+        result = self.program("print('x'*200000)", settings=dict(output_limit=100))
+        self.assertEqual((result["status"], result["output"]), ("output_limit", "x" * 100))
+
+    def test_timeout(self):
+        result = self.program("import time; time.sleep(20)", timeout=1)
+        self.assertEqual(result["status"], "timeout")
+
+    def test_cancellation(self):
+        with self.agent(programmatic={}) as agent:
+            result = agent.modules["sandbox"].program(
+                "import time; time.sleep(20)", ProgramLimits(), None, lambda: True
+            )
+            self.assertEqual(result["status"], "cancelled")
+
+    def test_nested_cleanup_failure(self):
+        with patch(
+            "pavlusha.modules.shell.Shell.execute", side_effect=ProcessCleanupError("unconfirmed")
+        ):
             with self.assertRaises(ProcessCleanupError):
-                runtime.run()
-        self.assertEqual(runtime.session.state['pending']['action'], 'execute_program')
+                self.program(IMPORT + "call('shell',command='true')", ["shell"])
+        state = json.loads((self.session / "session.json").read_text())["state"]
+        self.assertEqual(state["pending"]["action"], "execute_program")
+
+    def test_initial_cells_need_edit_grant(self):
+        code = (
+            IMPORT
+            + """call('ods_create', output_path='bad.ods', edits=[dict(sheet='Sheet1',cell='A1',value=1)])"""
+        )
+        result = self.program(code, ["ods_create"], office=True)
+        self.assertEqual(result["calls"][0]["status"], "rejected")
+        self.assertFalse((self.work / "bad.ods").exists())
+
+    @unittest.skipUnless(
+        Path("/usr/bin/soffice").exists()
+        and subprocess.run(
+            ["/usr/bin/python3", "-I", "-c", "import uno"], stderr=subprocess.DEVNULL
+        ).returncode
+        == 0,
+        "Requires LibreOffice Calc and python3-uno",
+    )
+    def test_calc(self):
+        code = (
+            IMPORT
+            + """sheet='Sheet1'
+rows=[dict(sheet=sheet,cell='A1',value=21),dict(sheet=sheet,cell='B1',formula='=2*A1')]
+doc=call('ods_create', output_path='test.ods', edits=rows)
+assert doc.get('ok'),doc
+data=call('ods_read',path=doc['path'],revision=doc['revision'],sheet=sheet,cell_range='B1')
+print(data['cells'][0]['value'])
+"""
+        )
+        result = self.program(code, ["ods_create", "ods_edit", "ods_read"], office=True)
+        self.assertEqual(result["output"].strip(), "42.0", result)
+        self.assertEqual(result["tool_calls"], 2)

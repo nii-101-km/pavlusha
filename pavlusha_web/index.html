@@ -7,7 +7,7 @@
 const token='__TOKEN__', $=id=>document.getElementById(id); let templates=[], loadedConfig='', moduleList=[];
 const labels={shell:'Shell',project_state:'Project state',project_map:'Project map',images:'Images',processes:'Processes',gui:'GUI control',gpu_shell:'GPU shell',loop_detection:'Loop detection',interactive:'Interactive chat',browser:'Browser',collaboration:'Collaboration',orchestration:'Orchestration',expert:'Expert',office:'Documents and spreadsheets',drawio:'Diagrams',programmatic:'Programmatic actions',finish:'Finish',token_window:'Context window',recent_messages:'Recent messages',reasoning_code:'Code execution',android9:'Android'};
 function chosen(){return [...document.querySelectorAll('#modules input:checked')].map(e=>e.value)}
-function updateFinishWarning(){const enabled=chosen();const known=['pavlusha_modules.project_state:create_extension','pavlusha_modules.finish:create_extension'];const warning=$('finish-warning');warning.hidden=enabled.some(x=>known.includes(x));warning.textContent=warning.hidden?'':'No standard Finish or Project state module is enabled. Pavlusha may be unable to finish the task unless another module provides a finish action.'}
+function updateFinishWarning(){const enabled=chosen(),warning=$('finish-warning');warning.hidden=!(enabled.includes('finish')&&enabled.includes('project_state'));warning.textContent=warning.hidden?'':'Project state already provides Finish. Select only one.'}
 function syncProfile(){
   const profile=$('profile');
   profile.value=$('config').value.trim();

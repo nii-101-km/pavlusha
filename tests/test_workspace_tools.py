@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from pavlusha_runtime import workspace_tools as tools
-from pavlusha_agent.sandbox import build_bwrap_command
+from pavlusha.backends.bubblewrap import workspace_tools as tools
+from pavlusha.backends.bubblewrap.sandbox import build_bwrap_command
 
 
 class WorkspaceToolsTests(unittest.TestCase):

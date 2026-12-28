@@ -1,239 +1,957 @@
-# P.A.V.L.U.S.H.A.
+# Pavlusha 0.14.0
+
+**English** · [Русский](README.ru.md)
 
 <p align="center">
-  <img src="assets/pavlusha.png" alt="P.A.V.L.U.S.H.A. mascot eating at a table" width="280">
+  <img src="assets/pavlusha.png" width="420" alt="Pavlusha at the kitchen table with a bowl and spoon">
 </p>
 
-Pavlusha is a project agent powered by a local or remote model API. This checkout
-is version 0.13.0 and uses an event-driven kernel and trusted, pluggable
-Python modules. See the [0.13.0 notes](docs/release-0.13.0.md) and the
-limitations below.
+Pavlusha is a Linux agent built on [PavCore](https://github.com/nii-101-km/pavcore).
+Give it a task and a dedicated directory. It can plan the work, run commands in
+Bubblewrap, inspect the results, and ask you questions along the way. Start
+from the terminal or use the [web launcher](#local-web-launcher).
 
-## Requirements and installation
+[Installation](#installation) · [Configuration](#json-configuration) · [Codex workers](#local-workers-for-codex) · [Perplexity Computer](docs/computer.en.md) · [Release notes](CHANGELOG.md)
 
-Use Linux, Python 3.12, `bubblewrap`, and enabled user namespaces. A compatible model
-server must be available for the agent to run. GUI tools also require Xvfb and X11;
-ODT/ODS tools require LibreOffice and Python UNO; rendering also requires Poppler and fonts.
-On systems where UNO is packaged separately, install the system Python UNO
-bindings matching LibreOffice: the adapters invoke `/usr/bin/python3`, not the
-project virtual environment. Writer image operations and Calc surface rendering
-also need Pillow available to that system Python; surface rendering expects
-DejaVu Sans fonts under `/usr/share/fonts/truetype/dejavu`. The draw.io module requires a local draw.io Desktop
-executable for PNG export and a graphical environment. Neither application nor
-model weights are bundled.
+## Installation
+
+You need Python 3.10+, Linux, Bubblewrap with user namespaces enabled, and
+a model server that supports structured responses.
+
+For a packaged installation, download both wheels from the
+[0.14.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.14.0).
+In an active virtual environment, run
+`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.14.0-py3-none-any.whl`.
+Use `pavlusha` in place of `./run-pavlusha.sh` in the examples.
+
+To work from source, unpack both source archives side by side as `pavcore/`
+and `pavlusha/`. Run these commands from `pavlusha/`.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-pip install -r requirements.txt
-# For tests, also install:
-pip install -r requirements-test.txt
+python -m pip install -e ../pavcore -e .
 python -m unittest discover -s tests
 ```
 
-Check the version in the environment with `python agent.py --version` or
-`python project_state_agent.py --version`. Both entry points use
-`pavlusha_agent.__version__`. Installable Python package metadata is not yet provided;
-run the commands from the project checkout.
+## Run your first task
 
-## Running Pavlusha
-
-To launch the local web interface with the prepared `.venv` (or an active
-virtual environment):
+Start the model server separately. Set `--url` and, if necessary, `--model`
+to match your server. You can replace `--preset` with `--model-config`
+and a PavCore `ModelConfig` JSON file. The default key variable is `PAVLUSHA_API_KEY`.
 
 ```sh
-./run-pavlusha-web.sh
+base=$(mktemp -d)
+mkdir "$base/work"
+printf '13\n29\n' > "$base/work/input.txt"
+./run-pavlusha.sh --preset glimmer-task --url http://127.0.0.1:18087/v1 \
+  --workdir "$base/work" --session-dir "$base/session" -- \
+  'Add the numbers in input.txt, write the sum to result.txt and verify it.'
 ```
 
-Open `http://127.0.0.1:8765/` to configure a task and reusable templates.
-Agent activity remains in a terminal. See the [web launcher guide](docs/web-launcher.md)
-for configuration and requirements.
+The agent can write to the workspace mounted at `/work`. Use a dedicated
+directory for each task. **Keep the session directory private and outside
+the workspace.** It contains prompts, reasoning, commands, and results.
 
-Use `./run-pavlusha.sh` to run the project with its prepared Python environment.
-It uses an active virtual environment or the project’s `.venv`; set
-`PAVLUSHA_VENV` to use a different one. The script checks Python dependencies
-and passes its arguments to `project_state_agent.py`. It does not install packages
-or configure the model server. For example:
+To resume, pass `--resume` with the original task, directories, and mode.
+Completed sessions return the saved answer. Pavlusha saves a snapshot before
+the first request, so you can resume even if generation stopped before the
+first action. Missing snapshots, invalid JSON, and gaps in history block
+recovery. Preserve the session for diagnosis and inspect the workspace.
+
+If the journal records the start of an action but no result, Pavlusha
+blocks automatic resumption. Check the files before starting a new session.
+**Session logs from 0.13 are incompatible with 0.14.**
+
+## Local web launcher
+
+Run `./run-pavlusha-web.sh` from the repository root or use `pavlusha-web`
+after installation. Open [the local page](http://127.0.0.1:8765/).
+Use `--port` to change the port and `--terminal` to select a compatible
+alternative to GNOME Terminal.
+
+Enter absolute paths to a trusted JSON configuration and an existing
+workspace. Review the modules and enter a task. The launcher opens the CLI
+in a separate terminal. You can save the settings as a template. The module
+list includes built-in factories and external factories from the selected
+configuration. Supply required parameters in the JSON file first.
+
+Templates, generated configurations, and sessions live in
+`~/.local/share/pavlusha-web` by default. Set `--data-dir` to change it.
+Keep it outside the workspace. The launcher listens on loopback only.
+Use it on a trusted machine and keep the port private.
+
+## JSON configuration
+
+The [Glimmer example](examples/glimmer.task.config.json) grants file tools,
+reasoning loop detection, and `finish`. It leaves shell and background processes
+disabled. Start the model server separately.
 
 ```sh
-./run-pavlusha.sh --config examples/liquid.cpu.config.json \
-  --workdir /absolute/work --session-dir /absolute/session -- 'Describe the task'
+base=$(mktemp -d)
+mkdir "$base/work"
+printf '18\n24\n' > "$base/work/input.txt"
+./run-pavlusha.sh --config examples/glimmer.task.config.json \
+  --workdir "$base/work" --session-dir "$base/session" -- \
+  'Read input.txt, write the sum to result.txt and read it back to verify it.'
 ```
 
-Before running, configure the paths and settings for your model and server.
-The live terminal startup panel lists the loaded module names; some modules,
-such as Browser and Expert, may require additional configuration to be active.
-In the assembly `runtime` configuration, `max_steps: 0` removes the turn limit;
-positive values retain a bounded run. Stopping, pauses and other error handling
-continue to apply.
-For visual browser setup and local web apps, see the
-[browser guide](docs/browser-setup.md). Run `./check-browser.sh` to check the browser dependencies and open a local test page in the private GUI.
+The web launcher offers project profiles for [Glimmer](examples/glimmer.full.config.json),
+[NemoChonk](examples/nemochonk.task.config.json), and [Qwen4](examples/qwen4.task.config.json)
+with shell, GUI, and planning enabled. Personal `*.task.config.json` profiles
+in `~/.config/pavlusha/profiles` take precedence. For strict NInfer calls
+use `"action_format": "strict_tool"`.
 
-Prepare separate, non-nested directories for the work files and the technical session.
-Choose an assembly configuration with model, server and module settings:
+Replace `/absolute/path/to/...` placeholders in managed server examples.
+[Inkling with Expert](examples/inkling.bonsai.expert.config.json) reads
+`browser.json` and `inkling.bonsai.expert.json` alongside the profile.
+Check the CDP endpoint, target page, and Expert server. The collaboration
+profiles share `collaboration.sqlite` beside their configurations, so keep
+them in a separate writable directory.
+
+To choose the model on the command line, use a module list. The
+[project example](examples/project.modules.json) provides planning, a code
+map, shell, processes, image viewing, reasoning checks, and user questions.
 
 ```sh
-python project_state_agent.py --config examples/liquid.cpu.config.json \
-  --workdir /absolute/work --session-dir /absolute/session -- 'Describe the task'
+./run-pavlusha.sh --preset glimmer-task --modules examples/project.modules.json \
+  --workdir "$base/work" --session-dir "$base/project" -- 'Verify the result.'
 ```
 
-Session journals can contain prompts, tool arguments, outputs and image data.
-Protect the session directory using your operating system's permissions; Pavlusha
-does not itself enforce a private mode on a supplied directory or every session file.
-Do not publish session logs or place secrets in tool arguments.
+With `--config`, supply a workspace, session directory, and task. You may add
+`--resume`, `--keep-server`, `--enable-server-control`, and diagnostics flags.
+Use `--modules` with `--preset` or `--model-config` in place of individual module
+flags. Resume with the same configuration. The journal checks the task,
+workspace, and project mode, but does not compare the entire configuration.
 
-Examples cover Glimmer, Mistral NemoChonk, Liquid, Qwen, Ornith, Inkling and Perplexity with a local child agent.
-The example model configurations and their adapters and modules are:
+- Only full configurations have a `runtime` section. Use a `preset` with
+  overrides or specify `backend`, `url`, `model`, and other PavCore fields.
+  `timeout` controls model requests, `context_tokens` sets the context size,
+  and `api_key_env` names the environment variable holding the key.
+- Runtime options include `max_steps`, `history_high`, `history_context_high`,
+  `review_every`, `live`, `request_trace`, `sandbox`, and `command_timeout`.
+  `network`, `gpu_uuid`, and `kvm` grant access and default to off. If set,
+  `interactive` must agree with the presence of the corresponding module.
+- Each entry in `modules` specifies a `factory` and optional `settings`.
+  Pavlusha supplies the journal, context, sandbox, and loop. Without
+  `project_state` it adds a plain `finish`. Unknown options and missing
+  modules cause startup errors.
 
-| Model / setup | Adapter | Example configuration | Modules |
-| --- | --- | --- | --- |
-| Qwen3.8-27B | `llama-cpp` | [qwen.native.config.json](examples/qwen.native.config.json) | Shell, Project State, Project Map, Images, Processes, GUI, GPU Shell, Loop Detection, Interactive |
-| Qwen4-35B-A3B | `ninfer` | [qwen4.ninfer.config.json](examples/qwen4.ninfer.config.json) | Same module set as Qwen; attached server |
-| Glimmer 1.5 30B | `llama-cpp` | [glimmer.task.config.json](examples/glimmer.task.config.json) | Same module set as Qwen; attached server |
-| Mistral NemoChonk 95B | `ninfer` | [nemochonk.task.config.json](examples/nemochonk.task.config.json) | Same module set as Qwen; attached server |
-| Qwen4-35B-A3B (Task) | `ninfer` | [qwen4.task.config.json](examples/qwen4.task.config.json) | Same module set as Qwen; attached server |
-| Ornith-1.5-35B-A3B | `llama-cpp` | [ornith.config.json](examples/ornith.config.json) | Shell, Project State, Loop Detection |
-| Inkling 2 Mini | `ninfer` | [inkling.ninfer.config.json](examples/inkling.ninfer.config.json) | Same module set as Qwen; attached server |
-| LFM3-1.7B (Liquid) | `llama-cpp` | [liquid.cpu.config.json](examples/liquid.cpu.config.json) | Shell, Finish, Loop Detection, Token Window |
-| Perplexity parent with local child | `perplexity-agent` | [arishka-pavlusha.config.json](examples/arishka-pavlusha.config.json) | Shell, Finish, Orchestration, Interactive |
+| Built-in factory | Settings |
+|---|---|
+| `shell`, `processes`, `filesystem`, `images`, `reasoning_code`, `project_map`, `interactive`, `finish`, `recent_messages` | None |
+| `project_state` | `review_every` overrides the global interval. Supports combined reviews. |
+| `orchestration` | Optional child `config` and `child_window` |
+| `collaboration` | `database`, `participant`, `partner` |
+| `gpu_shell` | `gpu_uuid`, `allow_kvm` |
+| `token_window` | `tokenizer_url`, `context_tokens`, `retain_fraction`, `single_fraction` |
+| `loop_detection` | `max_interruptions`, `reasoning_window_words`, `reasoning_stride_words`, `reasoning_min_lag_words` |
+| `programmatic` | `allowed_tools`, `timeout_seconds`, `max_calls`, `output_limit` |
+| `office` | Writer and Calc together. `enable_basic_macro` defaults to off. |
+| `android9` | `env_dir`, `avd`, `system_image`, `allow_network`, `allow_kvm`, `allow_device_changes` |
+| `gui` | `allow_network` defaults to off |
+| `drawio` | Optional `executable` path |
+| `browser`, `expert` | JSON `config` path. Expert also accepts inline `settings`. |
 
-Select a **Local task profile** in the launcher or pass its file to `--config`.
-The launcher prefers matching files in `~/pavlusha-dev/configs` over bundled examples.
-Start the server separately with a context of at least 32768 tokens per slot.
-Use llama.cpp with alias `glimmer` on port 18087 and `--reasoning-effort medium`,
-or NInfer with structured output and alias `nano` on 18081 or `qwen4-35b-a3b` on 8080.
-These three Pavlusha task profiles use temperature 0 and up to 8192 output tokens.
-The profiles explicitly request reasoning effort `medium` for Glimmer, `high` for
-Mistral NemoChonk and `medium` for Qwen4. Review enabled tools before launch.
+### External factories
 
-The NemoChonk task profile enables `"ninfer_strict_action_tool": true`
-(`--ninfer-strict-action-tool` for the agent CLI). Start NInfer with
-`--structured-output`. A JSON response format can suppress Mistral reasoning.
-This option sends the Worker schema as one strict `submit_action` function
-with automatic selection. The adapter pairs previous calls with their results
-and accepts exactly one complete call per step. Pavlusha still checks the
-original schema and active tools. Plain text or multiple calls stop the step.
-Omit this setting to keep the default JSON response format.
+**Use only trusted configurations.** Imports and factory code run on the host
+with your privileges. Keep code and JSON outside the workspace. Relative
+module paths resolve from the configuration directory or its top-level
+`module_base_dir`. The loader leaves Python's import path unchanged.
 
-For Chat Completions adapters, `"reasoning_effort": "server"` omits the request
-field so the server chooses its setting. The original Qwen4 default keeps `xhigh`.
+Install your package in Pavlusha's environment. Add
+`{"factory":"my_package.tools:create","settings":{"value":"ready"}}` to
+`modules`. Here is an example of `my_package/tools.py`.
 
-These examples do not
-establish compatibility with other models or validate every module in every run.
-Browser and Expert require separate configuration. The Perplexity setup requires
-an API key and a running local server for the child.
+```python
+from pavcore import ToolModule
+from pavcore.tools import Outcome, declare
 
-For `shell`, `shell_released`, and `shell_gpu`, network access is determined by
-`runtime.network` in the assembly configuration. When enabled, their sandbox
-commands share the host network, including loopback. GUI and background process
-modules have their own network settings.
+def create(*, settings, context):
+    def invoke(args, ctx):
+        return Outcome({"value": settings["value"]})
 
-The experimental NInfer adapter connects to a separately started NInfer-all
-server. Start it with structured output enabled and explicitly configure the
-model alias and context budget. The adapter connects to the running server and
-does not manage its lifecycle or release its GPU worker. Optional KV snapshots
-for sequential delegation require explicit configuration and exclusive server
-use. See [NInfer setup and validation](docs/ninfer.md).
+    module = ToolModule("example", [
+        declare("read_value", "Read the configured value.", {}, (), invoke)
+    ])
+    module.system_instructions = "Read the current value before reporting it."
+    return module
+```
 
-The optional [Android emulator module](docs/android9.md) provides session-owned Android 9 testing.
+Each run supplies fresh copies of `settings` and `context`. Context includes
+`config_dir`, `workdir`, `session_dir`, `task`, `network`, and `review_every`.
+Return a `Module` or a nonempty list or tuple of modules, such as a service
+and its `ToolModule`. Declare dependencies in `requires`, acquire resources
+in `start`, and release them in `close`.
 
-For a workload on a separate NVIDIA GPU, configure `gpu_shell` with the full GPU
-UUID shown by `nvidia-smi -L`:
+### Module instructions
+
+Each request combines a base protocol with module instructions. Set
+`system_instructions` to a string or implement `system_instructions(self, actions)`.
+The method receives a `frozenset` of filtered action names and returns text.
+Empty strings are ignored. Calls may repeat, so keep the method free of side effects.
+
+`MODULE` blocks carry module instructions and `ACTION` blocks describe available
+actions. Hiding every tool in a `ToolModule` also hides its instructions.
+Services can supply instructions without tools. Keep file contents, command
+output, and partner messages in results or messages, outside the system prompt.
+
+### Stable prefixes and turn messages
+
+`context_prefix()` runs at startup, on resume, and after a context window
+change. It returns text messages with the `user` role. These stay between
+the task and the history. For temporary hints, append messages in
+`prepare_turn`. They follow the history and expire after the request.
+
+```python
+def context_prefix(self):
+    yield {"role": "user", "content": self.snapshot_text()}
+
+def prepare_turn(self, tools, messages):
+    if self.warning:
+        messages.append({"role": "user", "content": self.warning})
+    return tools
+```
+
+The project snapshot, latest handoff, and code map describe the start of the
+window. Action results reflect accepted plan changes. Initial planning and
+review reminders appear only when due. A regular review within the same
+window keeps the prefix stable.
+
+## Delegation
+
+The parent picks a subtask and input files. The [parent](examples/orchestration.config.json)
+and [worker](examples/worker.config.json) examples share a running Glimmer server.
+
+```sh
+base=$(mktemp -d)
+mkdir "$base/work"
+printf '14\n27\n' > "$base/work/input.txt"
+./run-pavlusha.sh --config examples/orchestration.config.json \
+  --workdir "$base/work" --session-dir "$base/session" -- \
+  'Delegate the addition to a child agent with input.txt. Collect only result.txt using collect_agent and verify the contents.'
+```
+
+| Action | Purpose |
+|---|---|
+| `delegate_agent(task, inputs)` | Wait for the child to reply |
+| `start_agent(task, inputs)` | Start a background child and return its `child_id` |
+| `agent_status(child_id)` | Read status, summary, or question |
+| `answer_agent(child_id, answer)` | Resume a child waiting for input |
+| `collect_agent(child_id, paths)` | Accept selected changes, including deletions, from a completed job |
+
+Use relative paths. Empty `inputs` starts with an empty workspace. `["."]`
+copies everything except symlinks and special files. Files and logs live in
+`children/<child_id>` under the session. Collection checks original checksums
+and rejects conflicts. Avoid simultaneous edits and allow temporary directory
+creation beside the parent workspace.
+
+Set `--child-config` or `orchestration.settings.config` for a trusted child
+profile. The default key variable is `PAVLUSHA_CHILD_API_KEY`. For a separate
+module file, set `modules`, `base_url`, and `model` with optional `context_budget`
+and `max_steps`. With `--orchestration` or empty factory settings, the child
+uses the parent model and inherits only enabled `filesystem`, `shell`, `images`,
+`reasoning_code`, and `interactive` modules. Network, GPU, and KVM access
+stay off. Review explicit profiles separately. Delegation cannot recurse.
+
+Each parent runs one child at a time. Use `delegate_agent` when sharing a
+parent-managed server. With `preserve_kv`, the parent saves its slot and
+restores it on return. Check `kv_status`. History remains available without
+snapshots. Background jobs require a separate server or a shared external
+server. Retrieve results with `agent_status`. These jobs do not notify Codex.
+
+On Linux, `--child-window` or `"child_window": true` opens a read-only
+`--watch` terminal when available. Closing it leaves the child running.
+The parent answers questions through `answer_agent`.
+
+## Collaboration between peers
+
+Two agents use separate sessions and one SQLite database. Create a fresh
+database outside both workspaces for each pair and task. The example shares
+files. With separate workspaces, only messages, plans, and votes are shared.
+
+```sh
+base=$(mktemp -d)
+mkdir "$base/work"
+cp examples/collaboration.*.modules.json "$base/"
+for name in alice bob; do
+  ./run-pavlusha.sh --preset glimmer-task \
+    --modules "$base/collaboration.$name.modules.json" \
+    --workdir "$base/work" --session-dir "$base/$name" -- \
+    'Agree on a plan. Alice writes the sum of 14 and 27 to result.txt. Bob checks it. Exchange results and finish.' &
+done
+wait
+```
+
+Alternatively, pass `--collaboration-db`, `--participant`, and `--partner`,
+swapping names for the second agent. Use `partner_send`, `partner_read`, and
+`partner_wait` to communicate. Waits last up to 30 seconds. Context includes
+the latest 12 messages. If the adapter streams reasoning, `partner_nudge`
+can interrupt before execution up to three times per turn.
+
+`partner_plan_read` returns the revision and proposal. `partner_plan_propose`
+checks the revision and the proposal ID it replaces. `partner_plan_accept`
+accepts only the partner's current proposal. Agreement does not lock files.
+
+`partner_close_discussion` proposes ending discussion. Both agents must call
+`finish`. The first gets `partner_finish_pending` and calls again after the
+partner votes. A new work message or plan edit before the second vote resets
+agreement. Two votes close messaging. Project mode still requires a local plan.
+
+## Local workers for Codex
+
+`pavlusha.orchestrator` exposes `ask_pavlusha`, `submit_pavlusha`, and
+`pavlusha_status` over MCP stdio. The caller chooses a worker, defines the
+task, answers questions, and reviews the result. Each job gets separate
+`work` and `session` directories. Supply files explicitly. The [worker example](examples/worker.config.json)
+allows file operations and questions and expects Glimmer on port 18087.
+
+Install the extra from the repository root. Configure the MCP client with
+absolute paths to Python, the profile, and the jobs directory.
+
+```sh
+uv pip install -e '.[orchestrator]'
+.venv/bin/python -I -m pavlusha.orchestrator \
+  --jobs "$HOME/.local/state/pavlusha/jobs" \
+  --worker review="$PWD/examples/worker.config.json" \
+  --worker check="$PWD/examples/worker.config.json"
+```
+
+Assign trusted profiles with minimal permissions to worker names at startup.
+Synchronous `ask_pavlusha` handles one call at a time. `max_steps` applies per
+answer and zero disables the limit. Use a private jobs directory outside the
+project. Inputs, files, and logs remain there until you remove them.
+
+For a single CLI call without MCP registration or the Codex SDK, run the following.
+
+```sh
+.venv/bin/python -I -m pavlusha.orchestrator \
+  --jobs "$HOME/.local/state/pavlusha/jobs" \
+  --worker review="$PWD/examples/worker.config.json" --ask review <<'JSON'
+{"task":"Read prices.py, find the error and suggest a fix.","files":{"prices.py":"def total(prices):\n    return sum(prices[:-1])\n"}}
+JSON
+```
+
+For MCP, include `"worker":"review"`. Supply up to 32 UTF-8 files totaling
+1 MiB, without subdirectories. For `status=question`, send the same worker
+the `job_id` and an answer in `task`, omitting `files`. This also works after
+a restart with the same directory and profile. At `status=finished` review
+`message` and `workspace`. Replies are limited to 4,000 characters, with a
+`truncated` flag. Treat outputs as untrusted. Changes require manual review
+and transfer. Both `--ask` and `ask_pavlusha` block until a reply.
+
+### Background jobs and Codex notifications
+
+On Linux, use `submit_pavlusha` or `--submit` for an immediate `job_id`.
+The process survives MCP client shutdown. One worker name can run one job
+per jobs directory at a time. A busy worker rejects new jobs. Different names
+can run concurrently, though a single-slot server serializes requests.
+
+```sh
+jobs="$HOME/.local/state/pavlusha/jobs"
+.venv/bin/python -I -m pavlusha.orchestrator --jobs "$jobs" \
+  --worker review="$PWD/examples/worker.config.json" \
+  --thread "${CODEX_THREAD_ID:?}" --submit review <<'JSON'
+{"task":"Read prices.py and check the formula.","files":{"prices.py":"def total(prices): return sum(prices[:-1])"}}
+JSON
+```
+
+Use `pavlusha_status(job_id)` or
+`.venv/bin/python -I -m pavlusha.orchestrator --jobs "$jobs" --status "$job_id"`.
+State lives in `<jobs>/<job_id>/result.json`. After `queued` and `running`,
+expect `finished`, `question`, or `failed`. Answer with the same profile,
+`--thread`, and `--submit` using `{"job_id":"…","task":"15, 27 and 9 rubles"}`.
+
+To watch a running job in a separate terminal, use the following command.
+
+```sh
+.venv/bin/python -I -m pavlusha.orchestrator --jobs "$jobs" --watch "$job_id"
+```
+
+The watcher shows elapsed time, turns, actions, and generation speed when
+available. The final message may contain task data. Ctrl+C stops only the
+watcher. Check `--status` after a crash.
+
+`--thread` binds notifications to one thread UUID. For MCP, start a separate
+server for that thread. Without this option, notifications are off. After
+saving a result, question, or error, the process runs
+`codex queue --thread … --message … --resume`. Only worker name, ID, and
+status enter the queue. Model text stays on disk. A `notification` value of
+`queued` or `queued_with_warning` means the CLI exited successfully. Thread
+wakeup is unverified. For `failed` or `unknown`, check manually. There is no
+automatic retry. A shutdown can prevent delivery.
+
+## Modes and permissions
+
+By default the agent plans, uses shell and background processes, updates
+the plan, and checks progress before finishing. The Python map refreshes at
+the start of each context window. Review follows every ten work operations.
+Set `--review-every 0` to disable periodic reviews.
+
+- `--simple` keeps shell and finish. `--interactive` adds `ask_user`.
+- `--max-steps` limits TaskLoop decisions, including processing results.
+  The default is 100. Zero removes the limit. `--timeout` limits a shell
+  command in seconds.
+- Host networking, GPU, and KVM access default to off. `--network` shares
+  the host network, including loopback, with shell and allows processes to
+  request it. `--gpu-uuid` lets shell request the selected GPU. `--kvm` lets
+  it request `/dev/kvm`. Background processes last only for the agent run.
+  Shutdown sends SIGKILL to the process group.
+
+### Terminal input
+
+Answer `ask_user` with Enter. Terminals with bracketed paste accept a whole
+block. For multiline input, enter `/multiline` on its own line, then the
+text, then `/send`. This preserves blank lines and indentation and also works
+with redirected input. Use `/quit` or Ctrl+D to leave a question pending.
+Resume with the same task and session directory to see it before the next request.
+
+In an interactive POSIX terminal, Ctrl+Z pauses after the current action.
+`Ctrl+\` interrupts generation at the next cancellation check and discards
+a response if the action has yet to start. Both wait for any active tool
+to record its result. At the pause, enter a clarification or press Enter
+to continue. Multiline commands work here too. After `/quit` or Ctrl+D,
+resume interactively. Submitted clarifications survive a failed request.
+Ctrl+C exits.
+
+### Repetition and recovery
+
+When an identical sequence of one to three actions and results occurs three
+times in a row, the model sees the last cycle and a warning. The full journal
+remains intact. User clarifications break the sequence. Turns with saved
+images remain visible.
+
+If streaming breaks before execution, use `--resume`. Pavlusha discards
+incomplete actions. If execution began and the outcome is unknown, check
+the workspace before trying again. Automatic resumption is blocked.
+
+## Live console and request tracing
+
+Both services default to on in the CLI. Flags override `runtime` even with
+`--config`. The Python `assemble` defaults are `live=False` and `request_trace=True`.
+
+| Service | CLI flags | JSON field |
+|---|---|---|
+| Live Console | `--live`, `--no-live` | `runtime.live` |
+| Request Trace | `--request-trace`, `--no-request-trace` | `runtime.request_trace` |
+
+Live Console writes the model, modules, steps, streamed reasoning, token usage,
+tool calls, and results to stderr. STEP counts TaskLoop decisions and can
+skip numbers between requests. Draft JSON is hidden by default. The final
+answer goes to stdout. Set `NO_COLOR` to disable color.
+
+**Keep `generation.jsonl` private.** Live Console saves reasoning and response
+fragments, including interrupted drafts. `--no-live` disables this file and
+progress output. The session still records history in `session.json`.
+
+Request Trace records UTC time, session, turn and request IDs, context epoch,
+duration, and available token counts in `events.jsonl`. It omits task text,
+action arguments, and model answers. Every retry gets a new `request_id`.
+`turn_completed` links a committed turn to its request.
+
+Match `PAVLUSHA_REQUEST` markers in the managed server log by `request_id`
+and `begin` or `end`. Look for `server_trace_unavailable` if marking failed
+and `journal_only` on external servers without markers. Resume appends
+diagnostics without duplicating old turns.
+
+## Managed llama-server and GPU shell
+
+Copy the [Glimmer example](examples/glimmer.managed.config.json) outside the
+workspace. Enter absolute paths to the binary and GGUF and replace the zero
+UUID with a full ID from `nvidia-smi -L`. `gpu_uuid` selects a GPU for commands.
+Use llama.cpp options or `CUDA_VISIBLE_DEVICES` at launch for the model itself.
+
+```sh
+base=$(mktemp -d)
+mkdir "$base/work"
+./run-pavlusha.sh --config "$HOME/glimmer.managed.config.json" \
+  --workdir "$base/work" --session-dir "$base/session" -- \
+  'Run nvidia-smi via shell_gpu and then shell_released with gpu=true. Compare free memory.'
+```
+
+The `model_server` service uses the `llama-cpp` adapter. Provide
+`runtime.llama_server` or set `runtime.llama_server_config` to a JSON file
+relative to the main configuration with `argv`, `preserve_kv`, and `kv_storage`.
+On the CLI, combine `--model-config` and `--llama-server-config`. Add
+`--gpu-shell` for unloading and optionally `--gpu-uuid` for command access.
+In Python pass a `ModelConfig`, `llama_server`, and `gpu_shell` to `assemble`.
+
+The server runs on the host with your permissions. Trust the files and
+arguments before launching. Use a free local endpoint matching `base_url`
+and a model alias matching `model`. Logs default to `llama-server.log` in the
+session directory. Pavlusha waits for readiness and normally stops its server
+on exit. A busy port blocks startup. Use different ports for concurrent
+servers. Resuming a completed task skips startup.
+
+- `shell_gpu` runs a command in Bubblewrap while the model remains loaded.
+  It also works with an external server and a GPU UUID.
+- `shell_released` stops a managed server, runs a command in Bubblewrap, and
+  restarts the server. GPU access requires `gpu=true` and an authorized UUID.
+  CPU commands can release the model without a UUID.
+- Grants in `gpu_shell.settings` apply only to that module. `runtime.gpu_uuid`
+  and `runtime.kvm` also apply to ordinary shell. Each configuration permits
+  one command GPU. Neither GPU shell tool is callable from `execute_program`.
+
+After unloading, the default is to rebuild context from history.
+`preserve_kv: true` requires an exclusive slot and llama.cpp slot snapshots.
+The controller sets `--slot-save-path`. Set `kv_storage` to `"ram"` for tmpfs
+in `/dev/shm` or `"disk"` for an ordinary temporary directory. A failed
+snapshot blocks the command. If command termination is uncertain, the server
+stays unloaded. A restore failure stops the session and prevents automatic replay.
+
+### Persistent servers on Linux
+
+`--keep-server` or `runtime.keep_server: true` reuses a local llama-server
+between sequential sessions. Supply the complete launch configuration and
+the `llama-cpp` adapter. Look for `started` on the first run and `reused`
+afterward. Each session has its own history.
+
+The [persistent example](examples/glimmer.persistent.config.json) enables
+persistence and child control. Replace the binary and model paths. A CPU
+command is enough to test unloading.
+
+```sh
+base=$(mktemp -d)
+mkdir "$base/work"
+profile="$HOME/glimmer.persistent.config.json"
+./run-pavlusha.sh --config "$profile" --workdir "$base/work" \
+  --session-dir "$base/first" -- 'Use finish to report readiness.'
+./run-pavlusha.sh --config "$profile" --workdir "$base/work" \
+  --session-dir "$base/second" -- \
+  'Call delegate_agent with inputs=[] and the task "Run echo CHILD_OK via shell_released and report its output". Check the result.'
+.venv/bin/python -I -m pavlusha.stop_server --base-url http://127.0.0.1:19837/v1
+```
+
+**The model occupies VRAM until stopped.** Use `pavlusha-stop-server` or
+`.venv/bin/python stop_server.py`. Include `--base-url` if multiple servers
+are registered.
+
+The private registry and logs default to `~/.local/state/pavlusha/servers`.
+Use the same `PAVLUSHA_SERVER_STATE_DIR` outside the workspace for start
+and stop. An active session locks its endpoint. Other launches and stop
+requests fail until it closes. Reuse checks launch arguments, KV settings,
+`CUDA_VISIBLE_DEVICES`, model name, and process identity. Stop the old
+server before changing settings. Shutdown verifies owner, start time,
+command line, and Linux boot ID and signals via pidfd. Pavlusha leaves
+unrelated processes on occupied ports alone.
+
+### Child session control
+
+`--enable-server-control` or `runtime.enable_server_control: true` allows a
+synchronous child to request temporary model unloading, even without
+`--keep-server`. Use a managed server with `preserve_kv: true` and one slot.
+Enable `orchestration` and `gpu_shell` on the parent. The default child gets
+`shell_released` without automatic GPU, KVM, or network grants.
+
+For a custom child, use the same endpoint, `llama-cpp` adapter, model name,
+and `gpu_shell`. Leave startup and both control flags to the owner. Set a
+child UUID for GPU access. Background `start_agent` cannot control the parent's server.
+
+The owner creates a temporary private Unix socket. It saves the parent's KV
+before delegation and the child's before unloading. After the command, it
+restarts the server, restores the child slot, and updates the registered PID.
+When delegation ends it restores the parent. A lost connection during a command
+blocks recovery until termination is confirmed.
+
+## Architecture
+
+`pavlusha/assembly.py` connects services in the agent process. Journal records
+PavCore snapshots and forwards committed turns to `committed` hooks during
+recording and recovery. `prepare_turn` adds messages and narrows available
+actions. ClassicActions uses a shared TurnView for schema and dispatch.
+Shell and Processes depend on `sandbox` through the PavCore registry.
+
+## Sandbox service
+
+`SandboxService` manages backend startup, permissions, timeouts, and shutdown.
+See `Backend` and `Capabilities` in `pavlusha/services/sandbox.py`.
+Pass a trusted implementation to `assemble(..., backend=...)`. It specifies
+a shell and sandbox path, implements `start`, `run`, `process`, and `close`,
+and enforces OS isolation and cleanup even after partial startup.
+`processes=False` disables background tools.
+
+On Linux, `--sandbox auto` and `--sandbox bubblewrap` select
+`pavlusha/backends/bubblewrap`. Missing support stops startup. There is no
+direct host fallback or Windows backend. Tests can use a simulated shell.
+
+## Images and observations
+
+Project mode offers `view_image` when the sandbox supports file reads.
+Use `--no-images` for text models or `--simple --images` for simple mode.
+The server must support `image_url` blocks. For Glimmer on llama.cpp supply
+a compatible projector with `--mmproj`.
+
+Use a workspace-relative path or a sandbox path like `/work/sample.png`.
+Linux rejects symlinks, `..` traversal, and special files. Single PNG, JPEG,
+and WebP images may be up to 8 MiB and 4096 pixels per side. WebP converts
+to PNG under the same limit. Results include source SHA-256 and transparency.
+
+Viewing sends the image to the model server, potentially repeatedly with
+history. PNG and JPEG include metadata. `Observations` stores copies under
+`observations/` beside `session.json`. Resume uses saved bytes even if the
+source changed. Context trimming leaves files intact. Protect the entire directory.
+
+Modules return `pavcore.tools.Observation` through `Outcome.observations`.
+`history` keeps images until trimming, `next_request` shows them once, and
+`until_replaced` keeps them until the same module returns another result.
+
+## Files, code, and draw.io
+
+Enable each module separately with a backend supporting `workspace_tools=True`.
+On Linux these calls use separate offline Bubblewrap processes even with
+`--network`. Arguments arrive as JSON on stdin. Use relative paths without
+symlinks or `..`. Parent directories must exist.
+
+- `--filesystem` adds `list_directory`, `read_file`, `find_text`, `write_file`,
+  and `replace_text`. Reads and regex searches return one-based line numbers
+  and a SHA-256 `revision`. Pass the revision to replace exactly one matching
+  fragment. Writes create new files only. Limits are 2 MB per UTF-8 file,
+  200 lines or names per call, and 24,000 output characters.
+- `--reasoning-code` adds `write_code_from_reasoning` for models returning
+  `reasoning_content`. Save a closed Markdown block by one-based `block_index`
+  or a previous turn's `block_ref`. Up to 64 blocks totaling 1 MiB survive
+  until context trimming or restart. `create` needs a new path. `overwrite`
+  replaces the entire file. Saving never executes the code.
+- `--drawio` adds `drawio_save` and `drawio_export`. Save uncompressed XML
+  with `mxfile/diagram/mxGraphModel/root` up to 2 MB. Export the first page
+  to a new PNG up to 8 MiB. Install draw.io Desktop, Xvfb, xauth, and Pillow
+  for system Python. If `drawio` or `draw.io` is missing from PATH, supply a
+  trusted binary or AppImage outside the workspace with `--drawio-executable`.
+  Image viewing is enabled unless you pass `--no-images`.
+
+To test export with the installed application, set its path before testing.
+
+```sh
+PAVLUSHA_TEST_DRAWIO=/path/to/drawio.AppImage python -m unittest discover -s tests -p test_workspace.py
+```
+
+## Calling tools from Python
+
+`--programmatic` adds `execute_program`. In one turn the model can run Python 3
+and call several tools sequentially. Bubblewrap supplies writable `/work`,
+system Python, a temporary directory, and a short-lived Unix socket.
+The program has no direct host network, GPU, or KVM access.
+
+Nested tools default to none. Repeat `--program-tool NAME` for each grant
+and enable the corresponding modules separately.
+
+```sh
+--programmatic --filesystem --office \
+  --program-tool read_file --program-tool write_file \
+  --program-tool ods_create --program-tool ods_edit --program-tool ods_read
+```
+
+In Python, pass `filesystem=True` and
+`programmatic={"allowed_tools":["read_file"],"timeout_seconds":60,"max_calls":20,"output_limit":8000}`
+to `assemble`. An empty dictionary allows programs with no nested tools.
+`None` disables the module. This example calls two tools in one `code` field.
+
+```python
+from pavlusha_tools import call
+
+source = call("read_file", path="input.txt", count=200)
+if "error" in source:
+    raise RuntimeError(source["error"])
+if source["total_lines"] > len(source["lines"]):
+    raise ValueError("Read remaining lines before computing the sum")
+total = sum(int(line.split(": ", 1)[1]) for line in source["lines"])
+print(call("write_file", path="sum.txt", text=str(total)))
+```
+
+Every call must pass the program allowlist, current turn restrictions,
+and PavCore schema validation. The tool must support `programmatic=True`.
+Initial edits in `ods_create` require `ods_edit` too. Recursion, finishing,
+user questions, and visual observations are unavailable. Inspect the returned
+dictionary for tool errors. Dispatch rejection raises `RuntimeError`.
+
+The allowlist covers `call`. Python can still write files and launch sandbox
+processes. An authorized `shell` retains its own grants, including `--network`.
+
+| Option | Default | Maximum |
+|---|---:|---:|
+| `--program-timeout` in seconds | 60 | 300 |
+| `--program-max-calls` including rejections | 20 | 100 |
+| `--program-output-limit` in combined stdout and stderr bytes | 8000 | 16000 |
+
+`--timeout` also applies. Limits are 32,000 code characters, 64 KiB per request,
+and 128 KiB per response. One journal action records status, exit code,
+output, and the count and list of calls. `returned` only confirms receipt of
+a dictionary. Inspect changes before rerunning a stopped or failed program.
+
+## LibreOffice Writer and Calc
+
+`--office` adds 22 tools and enables `view_image` even with `--simple`.
+Use `--no-images` for text models. On Debian or Ubuntu install
+`libreoffice-writer libreoffice-calc python3-uno python3-pil poppler-utils`.
+Check with `/usr/bin/python3 -I -c 'import uno, PIL'`. Poppler renders previews.
+
+```sh
+base=$(mktemp -d)
+mkdir "$base/work"
+./run-pavlusha.sh --simple --office --preset glimmer-task \
+  --url http://127.0.0.1:18087/v1 --workdir "$base/work" --session-dir "$base/session" -- \
+  'Create report.odt titled Purchases. We bought 12 notebooks at 35 rubles each. Show the total, render the document and check the page with view_image.'
+```
+
+Use relative paths and inputs up to 25 MB. `odt_inspect` and `ods_inspect`
+return a SHA-256 `revision`. Inspect again if the source changes. Save each
+edit under a new name and check the copy for formatting changes.
+
+- Writer creates ODT files, reads paragraphs and tables, replaces exact
+  text, inserts paragraphs, lists, tables, and images, and adjusts styles.
+- Calc creates ODS files, reads A1 ranges, recalculates formulas, and creates
+  and exports charts. `calc_surface_create` embeds a static surface image
+  from a numeric grid. `ods_create` accepts initial `edits` for 1–64 cells.
+  Set `sheet`, `cell`, and one of `value`, `date`, or `formula`. A new formula
+  error after recalculation aborts the save.
+- `odt_render` and `ods_render` create a directory with PDF, PNG pages, and
+  `manifest.json`. Pass a path from `pages` to `view_image`. Limits are 200
+  pages and 72–200 dpi.
+
+OfficeService uses a fresh offline Bubblewrap instance for each call,
+even with `--network`. LibreOffice runs headless with a temporary profile.
+Input macros and external link updates are disabled. Calls normally take
+up to 60 seconds and rendering allows 120 seconds by default. `--timeout`
+sets the overall limit.
+
+`--office-basic` with `--office` enables `calc_basic_macro`. Basic runs on
+a new workbook, can access the entire workspace, and is saved in the output
+ODS. Enable it only for trusted tasks. Shell commands retain their own sandbox
+permissions to run programs.
+
+## Android 9 emulator
+
+The Linux `android9` module uses a session device. Defaults are the SDK in
+`.android-env/sdk`, AVD `tv28` in `.android-env/avd`, and image
+`system-images;android-28;android-tv;x86`. Configure AVD paths for `/work`.
+
+`--android9` alone checks SDK and JDK files. Running the emulator requires
+`--network --kvm` including host loopback. JSON requires both `runtime.network`
+and `runtime.kvm` plus module grants `allow_network` and `allow_kvm`.
+All default to off. This example assumes a prepared environment.
+
+```sh
+./run-pavlusha.sh --preset glimmer-task --modules examples/android9.modules.json \
+  --network --kvm --workdir "$work" --session-dir "$session" -- \
+  'Check the environment. Start the emulator, wait for boot, read the hierarchy and stop it.'
+```
+
+- `android_check` checks components, image, and KVM. `android_build_check`
+  checks java, javac, and jlink. `android_prepare` uses sdkmanager, accepts
+  SDK licenses, downloads packages, and creates the AVD. Use it only if
+  you agree to those licenses.
+- `android_start` starts dedicated ADB and emulator processes. Keep ports
+  5038, 5554, and 5555 free. Wait for `boot_completed` in `android_status`.
+  Use `android_logs` for diagnostics and `android_stop` to stop both processes.
+  AVD locks are never removed automatically.
+- `android_view` supplies a screenshot for the next multimodal request.
+  `android_hierarchy` reads the UI tree. Use `android_tap`, `android_tap_element`,
+  `android_key`, and `android_text` for input.
+- `android_adb` defaults to diagnostics. Broader app and data access requires
+  `allow_device_changes: true` or `--android-device-changes`. This restriction
+  applies only to ADB. Screen input remains available. Use a test device
+  without personal data.
+
+## Private display and browser
+
+Install the GUI extras, Xvfb, and X11. The browser also needs Epiphany,
+D-Bus, and GSettings. On Debian or Ubuntu use
+`xvfb epiphany-browser dbus-daemon libglib2.0-bin`.
+
+```sh
+python -m pip install -e ../pavcore -e '.[gui,browser]'
+./check-browser.sh
+```
+
+The check starts a temporary site and Epiphany in one offline sandbox.
+It locates a blue button in the screenshot, clicks it, checks for green,
+and closes the session without using a model.
+
+`--gui` enables GuiService and GUI tools. Use a vision model. The following
+example assumes a site with an `index.html` and Glimmer with a vision projector.
+
+```sh
+./run-pavlusha.sh --preset glimmer-task --gui --workdir /path/to/site \
+  --session-dir /path/to/session -- 'Open the site in the private browser and check the buttons.'
+```
+
+Each session gets an 800×600 Xvfb display, temporary profile, and private
+D-Bus. For an offline site, start the server and browser together.
 
 ```json
-{"factory": "pavlusha_modules.gpu_shell:create_extension",
- "settings": {"gpu_uuid": "GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"}}
+{"action":"gui_start","command":"python3 -m http.server 8000 --bind 127.0.0.1 >/tmp/web.log 2>&1 & exec pavlusha-browser http://127.0.0.1:8000/","delay":4}
 ```
 
-This adds `shell_gpu`, which runs a bounded sandbox command on that GPU without
-unloading the Worker. Choose a GPU distinct from the Worker's GPU. The sandbox
-mounts the selected numbered NVIDIA device and sets `CUDA_VISIBLE_DEVICES` to its
-UUID. The workload still needs its dependencies and model files in the sandbox.
-The existing `shell_released` action remains available for managed Workers.
+Tools include `view_gui`, `click`, `double_click`, `right_click`, `drag`,
+`type_text`, `press_key`, `hold_key`, and `gui_close`. Each action supplies
+a fresh frame for one request. A pink marker shows the latest gesture.
+Screenshots remain in the private session directory. Resume cannot recreate
+the old window. `--no-images` disables file viewing but leaves GUI frames enabled.
 
-Modules are trusted Python code and are not sandboxed. `agent.py` runs a minimal
-composition with its own CLI. Both entry points support `--help`.
+**Isolation.** Even with `--network`, GUI apps need both `--gui-network`
+and `network: true` in `gui_start` for host network access. The Epiphany
+helper disables nested WebKit sandboxing because WebKit could not create
+another namespace on the test host. The outer Bubblewrap sandbox stays
+active with a writable workspace. Use a separate copy without secrets.
 
-For KVM workloads, opt in separately for each module in the assembly configuration:
-`{"factory":"pavlusha_modules.shell:create_extension","settings":{"allow_kvm":true}}`.
-The `gpu_shell` module accepts the same setting for `shell_released`; `processes`
-accepts it for `process_start`, whose processes persist between turns. Then the
-individual action must request `"kvm": true`; other commands do not receive the
-device. Only `/dev/kvm` is passed through, and it must be a readable, writable
-character device for the current user. This grants KVM access, not general host
-device access; networking is a separate permission. Emulator operation may also
-require compatible process, display and ADB configuration.
+## Single-page browser diagnostics
 
-The optional `pavlusha_modules.android9:create_extension` module provides
-`android_check`, `android_build_check`, `android_prepare`, `android_start`, `android_status`,
-`android_logs`, `android_adb`, `android_view`, `android_hierarchy`, `android_tap_element`,
-`android_tap`, `android_text`, `android_key` and `android_stop`. Set `env_dir` to a path inside
-the work directory (default `.android-env`), and optionally `avd` (default `tv28`).
-Set `system_image` to an installed SDK package such as `system-images;android-28;android-tv;x86` (the default); use an AVD created for that image. For emulator use explicitly grant both permissions in the module settings:
-`{"factory":"pavlusha_modules.android9:create_extension","settings":{"allow_network":true,"allow_kvm":true}}`.
-Both default to `false`. Network access shares the host network, not only ADB loopback.
-The module isolates Android user files under
-`env_dir`, and owns the emulator only for the current session. `android_prepare`
-accepts SDK licenses and uses an existing official `sdkmanager` to install
-the selected image and fixed platform/build-tool package versions; it reports a missing
-command-line tools installation rather than installing system dependencies.
-Before compiling an app, `android_build_check` checks whether the selected JDK has
-executable `java`, `javac` and `jlink` in the shell sandbox. Pass `java_home` to
-check a specific JDK; the check does not verify version compatibility.
-`android_status` reports process, ADB visibility and boot completion separately; `android_start` alone only
-confirms process creation. `android_hierarchy` captures a fresh UI hierarchy; `android_tap_element` matches exact text, resource ID or content description and refuses zero or multiple matches. ADB input actions return a fresh screenshot or a separate capture error. The emulator currently runs headless; the private GUI module does not control its window. A lock is never removed automatically; a missing visible process does not prove it is stale. `android_adb` takes a list of arguments, for example
-`{"action":"android_adb","args":["shell","getprop","ro.build.version.sdk"]}`.
-For a managed llama-server, set `llama_server` in the assembly configuration
-and adapt its paths and options to your system. The examples use placeholder
-paths; the model and server are not included in the project.
+`--browser-config /path/to/browser.json` connects to a running browser via
+CDP independently of Epiphany and `--gui`. Install `.[browser]`. Use a test
+profile and select one page by exact URL or `target_id`.
 
-The Perplexity API adapter is experimental and may contain bugs. API calls can
-incur charges, including during long runs; usage, cache hits, and costs are not
-currently displayed or limited automatically. Use it at your own risk and monitor
-your provider balance. See [adapter notes](docs/perplexity-agent-adapter.md).
+```json
+{
+  "adapter": "cdp",
+  "endpoint": "http://127.0.0.1:9222",
+  "target_url": "http://127.0.0.1:8000/",
+  "allow_evaluate": false
+}
+```
 
-The modules provide Shell, Project State and Map, images, background processes,
-GUI, Browser, Expert, ODT/ODS and draw.io tools, shell execution with model release, writing code
-from reasoning, loop detection, and user input. Browser and Expert are inactive
-by default and require configuration; see the [module capabilities](docs/loaded-capabilities.md)
-and [module loader](docs/module-loader.md) documentation. Sandboxed shell network
-access is controlled separately; external host processes such as Calc and draw.io
-are not governed by that shell network setting.
+CDP accepts only local endpoints. Ambiguous selection stops startup.
+`browser_diagnostics` reads or clears console events, exceptions, network
+failures, and HTTP errors. If supported, `allow_evaluate: true` enables
+`browser_evaluate` for JavaScript in the tab. Changes may persist after
+a timeout. The controller runs outside the GUI sandbox. Page events and
+results may contain personal data and go to the model and journal.
 
-The LibreOffice tools use revision-checked copies. Writer and Calc saves can change
-complex document features. See [Writer](docs/writer-create.md),
-[Calc](docs/libreoffice-adapter-prototype.md), and [draw.io](docs/drawio-module.md).
-The Office module handles ODT/ODS; the former DOCX/XLSX tools are removed and
-conversion to those formats is not supplied by the module.
-The optional [programmatic module](docs/programmatic-module.md) runs bounded Python
-with explicitly allowed tool calls. A local llama-server can be reused between
-sequential sessions with [--keep-server](docs/persistent-server.md).
+`{"adapter":"module","path":"adapter.py"}` loads trusted host Python code.
+Keep the configuration and adapter outside the workspace. Set
+`PAVLUSHA_TEST_CHROMIUM` to a Chromium Headless Shell binary for the optional
+integration test with a temporary profile.
 
-Experimental sequential delegation supports a Perplexity parent and a separately
-running local child, as in `examples/arishka-pavlusha.config.json`. Local-to-local
-delegation requires a managed llama-server with KV preservation and server control.
-Child agents use separate workspaces and visible terminals. See
-[orchestration](docs/orchestration.md) for setup, tested behavior and limits.
+## Expert consultation
 
-In an interactive terminal, Ctrl+Z requests a pause after the current turn, while
-Ctrl+\ requests an urgent pause. Use `/multiline` and `/send` to enter several lines.
-A paused session can resume with a user message. Streaming model messages to the user
-and manual history editing have not been carried over.
+`--expert-config /path/to/expert.json` enables `ask_expert`. Keep this trusted
+file outside the workspace. Here is a local Chat Completions example.
 
-## Interface and limitations
+```json
+{
+  "base_url": "http://127.0.0.1:19837/v1",
+  "model": "glimmer",
+  "transport": "chat-completions",
+  "allow_network": true,
+  "max_calls": 5,
+  "max_tokens": 4096,
+  "timeout": 60
+}
+```
 
-The [module interface](docs/event-interface.md) describes events, contributions, controls,
-invocation context, observations, exclusive modes, and model release. Modules store
-their state separately from the technical session; there is no shared crash-safe
-transaction between them. An interrupted action with an unknown result blocks
-automatic replay. To resume, use the same module configuration and retain both the
-work directory and the session directory.
+In Python, pass a path or dictionary as `expert_config` to `assemble`.
+Pavlusha connects from the host. Even local endpoints need `allow_network: true`
+in the Expert settings. The sandbox's `--network` flag is independent.
+Use HTTPS remotely. For authorization, set `"api_key_env":"EXPERT_API_KEY"`
+and provide the key in the environment. Otherwise no authorization header
+is sent. Redirects are disabled.
 
-`shell_released` does not enforce the Project State review and context reset that
-were mandatory in the previous implementation. Custom function packs and the history
-bridge have not been carried over, and the old architecture is not maintained in
-parallel. Compatibility with old sessions and configurations is not guaranteed.
-See the [0.8.0 notes](docs/release-0.8.0.md).
+`chat-completions` and `perplexity-agent` append `/chat/completions` and
+`/agent` respectively to the base URL. Set `reasoning_effort` if supported.
+All attempts count toward the limit, including network failures. Resume
+restores the count from the journal.
 
-The local [KV and MTP notes](docs/kv-storage.md) describe model-specific cache
-settings and measurements. Earlier 0.7.0 results do not validate later changes.
+The model supplies `question` and optional context text in `context`.
+These accompany a fixed instruction. History, files, and tools are never
+attached automatically, but the question can include project data. Choose
+a trusted server and verify its advice. `execute_program` cannot call Expert.
+
+## Reasoning loops
+
+By default, ReasoningGuard checks streamed reasoning or inspects a complete
+response before dispatch. Models without separate reasoning still get
+action and result repetition checks. Fenced code blocks are excluded.
+
+| Option | Default | Meaning |
+|---|---:|---|
+| `--reasoning-window-words` | 240 | Words per sample |
+| `--reasoning-stride-words` | 40 | Comparison stride |
+| `--reasoning-min-lag-words` | 480 | Minimum distance between sample starts |
+| `--max-interruptions` | 2 | Retries per decision |
+
+The detector compares sets of four-word sequences. Two consecutive Jaccard
+scores of at least 0.70 interrupt generation. Pavlusha discards the response,
+records numeric metrics in `reasoning-loops.jsonl` beside the journal, and
+requests a different approach. Exhausting retries stops execution. Closing
+a stream may leave a remote server computing. Repetitive prose can also
+trigger detection. Disable it with `--no-reasoning-loop` or
+`assemble(..., reasoning_loop=False)`. Python also accepts a settings
+dictionary with underscore-separated names.
+
+## Recovery before execution
+
+Pavlusha allows one extra attempt for malformed JSON, unknown actions,
+truncation, or a recognized stream failure such as a missing `[DONE]`.
+Continuing truncated output uses this allowance. Rejected actions do not run.
+
+The same allowance applies if Glimmer proposes `finish` while its reasoning
+contains a simulated available tool call such as `shell<|message|>{...}`.
+This heuristic cannot verify files or results. A second match stops the run.
+
+Cancellation, permission denial, and errors after tool startup do not
+trigger this retry. If `pending` remains, inspect the workspace manually.
+Pavlusha never replays an uncertain action automatically.
+
+## Working context
+
+WorkingContext builds requests from a journal window. By default it requests
+review after 200 turns or when the previous prompt used at least 85% of the
+configured context. Set positive `--context-tokens` to the model slot size
+(default 32768) and `--history-high` to a turn count. Set
+`--history-context-high 0.85` or `runtime.history_context_high` strictly
+between zero and one. Without `prompt_tokens` only the turn threshold applies.
+This check runs after a response. It cannot predict the next prompt size
+or reserve output space.
+
+During project review only `project_review_complete` is available. At a
+planned context change the agent accepts a handoff, updates the map, and
+retains up to three complete turns. The task, user replies, current plan,
+and latest handoff remain available. Simple mode trims without review.
+`--review-every 0` disables only periodic operation reviews.
+
+Choose one optional retention policy in place of the default.
+
+- `--recent-messages` or `{"factory":"recent_messages"}` retains up to three
+  complete turns since the previous trim without a tokenizer.
+- `--token-window` or `{"factory":"token_window"}` selects whole text messages
+  from the end. A result can survive without its preceding call. The default
+  budget is 25% of the window. The newest message may take up to 40%.
+  Encountering a message above that threshold discards the selected segment.
+
+Set the binary and model paths in the [CPU example](examples/liquid.cpu.config.json).
+To use the policy elsewhere, add this entry to `modules`.
+
+```json
+{
+  "factory": "token_window",
+  "settings": {"retain_fraction": 0.25, "single_fraction": 0.4}
+}
+```
+
+Require `0 < retain_fraction <= single_fraction <= 1`. Any module context size
+must match `runtime.context_tokens`. Token Window submits each candidate's
+text to the model server's `/tokenize` endpoint without the trailing `/v1`.
+Use a separate `tokenizer_url` only with a server you trust with task data
+and results. The model key stays with its original endpoint. Only `content`
+counts toward the budget. Old hidden reasoning is omitted. Instructions,
+pinned replies, images, and chat formatting can consume additional space.
+
+The journal commits completed actions before tokenization. On failure,
+restore connectivity and use `--resume`. Successful selection saves the first
+message position in `session.json` to avoid counting the same segment again.
+
+After `ProviderContextOverflow`, Pavlusha can retry without prior turns or
+the map. It keeps information about the last action. The map returns at the
+next planned trim.
+
+Project State requires a checkpoint from an accepted `project_init` or
+`project_review_complete`. Recovery restores the plan, handoff, and operation
+count. Files and history remain intact. A second overflow at the same
+checkpoint stops execution even after resume. `project_update` does not
+grant another retry. Without Project State, one retry is allowed per request.
+Journal recovery never reruns tools.
+
+`session.json` stores the complete history, epoch, and visible window
+boundary together. A new epoch can include some earlier messages and resets
+repetition detection. Rewriting the whole journal after each action can
+be expensive in long sessions.

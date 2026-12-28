@@ -1,0 +1,14 @@
+{
+  "runtime": {
+    "preset": "glimmer-task",
+    "context_tokens": 8192,
+    "reasoning_effort": "none",
+    "max_tokens": 1500,
+    "max_steps": 32
+  },
+  "modules": [
+    {"factory": "filesystem"},
+    {"factory": "orchestration", "settings": {"config": "worker.config.json"}},
+    {"factory": "loop_detection"}
+  ]
+}

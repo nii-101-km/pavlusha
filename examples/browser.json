@@ -1,0 +1,6 @@
+{
+  "adapter": "cdp",
+  "endpoint": "http://127.0.0.1:9222",
+  "target_url": "http://127.0.0.1:8000/",
+  "allow_evaluate": false
+}

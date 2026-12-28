@@ -1,9 +1,9 @@
 {
   "runtime": {
     "backend": "llama-cpp",
-    "base_url": "http://127.0.0.1:18904/v1",
+    "url": "http://127.0.0.1:18904/v1",
     "model": "ornith-1.5-35b",
-    "worker_context_budget": 65536,
+    "context_tokens": 65536,
     "history_context_high": 0.5,
     "max_tokens": 16384,
     "interactive": false,
@@ -58,22 +58,18 @@
         "1.0"
       ]
     },
-    "api_timeout": 600,
+    "timeout": 600,
     "temperature": 0.6,
     "max_steps": 1000000000
   },
   "modules": [
+    {"factory": "shell"},
     {
-      "factory": "pavlusha_modules.shell:create_extension"
+      "factory": "project_state",
+      "settings": {"combined_review": true}
     },
     {
-      "factory": "pavlusha_modules.project_state:create_extension",
-      "settings": {
-        "combined_review": true
-      }
-    },
-    {
-      "factory": "pavlusha_modules.loop_detection:create_extension",
+      "factory": "loop_detection",
       "settings": {
         "reasoning_window_words": 80,
         "reasoning_stride_words": 20,

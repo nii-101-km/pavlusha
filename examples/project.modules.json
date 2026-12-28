@@ -1,0 +1,11 @@
+{
+  "modules": [
+    {"factory": "shell"},
+    {"factory": "project_state", "settings": {"review_every": 10}},
+    {"factory": "project_map"},
+    {"factory": "images"},
+    {"factory": "processes"},
+    {"factory": "loop_detection"},
+    {"factory": "interactive"}
+  ]
+}

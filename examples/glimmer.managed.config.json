@@ -1,0 +1,31 @@
+{
+  "runtime": {
+    "preset": "glimmer-task",
+    "backend": "llama-cpp",
+    "url": "http://127.0.0.1:19837/v1",
+    "context_tokens": 8192,
+    "reasoning_effort": "none",
+    "max_tokens": 1024,
+    "max_steps": 32,
+    "llama_server": {
+      "argv": [
+        "/absolute/path/to/llama-server",
+        "--model", "/absolute/path/to/model.gguf",
+        "--alias", "glimmer",
+        "--host", "127.0.0.1",
+        "--port", "19837",
+        "--ctx-size", "8192",
+        "--parallel", "1",
+        "--gpu-layers", "99"
+      ],
+      "preserve_kv": true,
+      "kv_storage": "ram"
+    }
+  },
+  "modules": [
+    {"factory": "filesystem"},
+    {"factory": "gpu_shell", "settings": {"gpu_uuid": "GPU-00000000-0000-0000-0000-000000000000"}},
+    {"factory": "loop_detection"},
+    {"factory": "finish"}
+  ]
+}

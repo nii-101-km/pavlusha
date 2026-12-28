@@ -1,9 +1,9 @@
 {
   "runtime": {
     "backend": "llama-cpp",
-    "base_url": "http://127.0.0.1:18951/v1",
+    "url": "http://127.0.0.1:18951/v1",
     "model": "lfm3-1.7b",
-    "worker_context_budget": 7000,
+    "context_tokens": 7000,
     "history_context_high": 0.5,
     "max_tokens": 7000,
     "interactive": false,
@@ -28,16 +28,16 @@
   },
   "modules": [
     {
-      "factory": "pavlusha_modules.shell:create_extension"
+      "factory": "shell"
     },
     {
-      "factory": "pavlusha_modules.finish:create_extension"
+      "factory": "finish"
     },
     {
-      "factory": "pavlusha_modules.loop_detection:create_extension"
+      "factory": "loop_detection"
     },
     {
-      "factory": "pavlusha_modules.token_window:create_extension",
+      "factory": "token_window",
       "settings": {
         "retain_fraction": 0.25,
         "single_fraction": 0.4

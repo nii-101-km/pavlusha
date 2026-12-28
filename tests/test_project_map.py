@@ -8,9 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from pavlusha_agent.cli import build_parser
-from pavlusha_agent.core import ProviderTurn, ShellResult
-from pavlusha_modules.project_map.index import ProjectMap, ProjectSymbol, PythonTreeSitterIndexer
+from pavlusha.services.index import ProjectMap, ProjectSymbol, PythonTreeSitterIndexer
 
 
 class CountingIndexer:

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pavlusha"
+version = "0.14.0"
+requires-python = ">=3.10"
+dependencies = ["pavcore==0.1.0", "tree-sitter>=0.25,<0.26", "tree-sitter-python>=0.25,<0.26", "Pillow>=10"]
+license = "MIT"
+
+[project.scripts]
+pavlusha = "pavlusha.cli:main"
+pavlusha-stop-server = "pavlusha.stop_server:main"
+pavlusha-web = "pavlusha_web.__main__:main"
+pavlusha-exec = "pavlusha.computer:main"
+
+[tool.setuptools.packages.find]
+include = ["pavlusha*"]
+
+[project.optional-dependencies]
+orchestrator = ["mcp>=1.12,<2"]
+gui = ["python-xlib>=0.33,<1"]
+browser = ["websocket-client>=1.8,<2"]
+
+[tool.setuptools.package-data]
+"pavlusha.backends.bubblewrap" = ["gui_browser.sh"]
+"pavlusha_web" = ["index.html"]
+
+[tool.setuptools.data-files]
+"share/pavlusha/examples" = [
+    "examples/glimmer.full.config.json",
+    "examples/nemochonk.task.config.json",
+    "examples/qwen4.task.config.json",
+    "examples/qwen4.ninfer.config.json",
+]

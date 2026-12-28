@@ -1,0 +1,16 @@
+{
+  "runtime": {
+    "preset": "glimmer-task",
+    "url": "http://127.0.0.1:18087/v1",
+    "context_tokens": 16384,
+    "reasoning_effort": "none",
+    "max_tokens": 2048,
+    "max_steps": 24
+  },
+  "modules": [
+    {"factory": "filesystem"},
+    {"factory": "interactive"},
+    {"factory": "loop_detection"},
+    {"factory": "finish"}
+  ]
+}
