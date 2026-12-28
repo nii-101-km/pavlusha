@@ -10,6 +10,7 @@ from pavcore.types import AgentError
 from .observations import ObservationView
 from .operation_loop import OperationLoopDetector
 from .signals import PauseExit
+from .tool_scope import scoped_tools
 
 
 class _DiscardAction(Exception):
@@ -128,6 +129,10 @@ def module_instructions(modules, tools):
 
 
 class ClassicActions(Actions):
+    def __init__(self, policy=None, *, allowed=None, recover_invalid_actions=False):
+        super().__init__(policy, recover_invalid_actions=recover_invalid_actions)
+        self.allowed = allowed
+
     def on_event(self, event):
         try:
             if (
@@ -176,15 +181,15 @@ class ClassicActions(Actions):
         )
 
     def prepare(self, structured, instructions, options):
-        tools = self.available
+        tools = scoped_tools(self.available, self.allowed)
         messages = []
         for prepare in self.filters:
-            tools = prepare(tools, messages)
+            tools = scoped_tools(prepare(tools, messages), self.allowed)
         # Temporary restrictions affect dispatch and the request tail only.
         advertised = tools
         guidance = tuple(module_instructions(self.modules, advertised))
         for restrict in self.restrictions:
-            tools = restrict(tools, messages)
+            tools = scoped_tools(restrict(tools, messages), self.allowed)
         if not tools:
             raise AgentError("No callable functions in this turn")
         if self.observations:

@@ -1,4 +1,4 @@
-# Pavlusha 0.14.0
+# Pavlusha 0.15.0
 
 **English** · [Русский](README.ru.md)
 
@@ -18,14 +18,14 @@ from the terminal or use the [web launcher](#local-web-launcher).
 You need Python 3.10+, Linux, Bubblewrap with user namespaces enabled, and
 a model server that supports structured responses.
 
-For a packaged installation, download both wheels from the
-[0.14.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.14.0).
+Download both wheels from the [0.15.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.15.0).
 In an active virtual environment, run
-`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.14.0-py3-none-any.whl`.
+`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.15.0-py3-none-any.whl`.
 Use `pavlusha` in place of `./run-pavlusha.sh` in the examples.
 
-To work from source, unpack both source archives side by side as `pavcore/`
-and `pavlusha/`. Run these commands from `pavlusha/`.
+Place [PavCore 0.1.0](https://github.com/nii-101-km/pavcore) and Pavlusha
+in sibling directories named `pavcore/` and `pavlusha/`. Run the following
+commands from `pavlusha/` to install both projects in editable mode.
 
 ```sh
 python3 -m venv .venv
@@ -61,7 +61,7 @@ recovery. Preserve the session for diagnosis and inspect the workspace.
 
 If the journal records the start of an action but no result, Pavlusha
 blocks automatic resumption. Check the files before starting a new session.
-**Session logs from 0.13 are incompatible with 0.14.**
+**Session logs from 0.13 are incompatible with 0.14 and 0.15.**
 
 ## Local web launcher
 
@@ -140,6 +140,8 @@ workspace, and project mode, but does not compare the entire configuration.
 | Built-in factory | Settings |
 |---|---|
 | `shell`, `processes`, `filesystem`, `images`, `reasoning_code`, `project_map`, `interactive`, `finish`, `recent_messages` | None |
+| `memory` | `directory`, `individual_scope`, optional `include_cores` |
+| `web_get` | `allow_network` |
 | `project_state` | `review_every` overrides the global interval. Supports combined reviews. |
 | `orchestration` | Optional child `config` and `child_window` |
 | `collaboration` | `database`, `participant`, `partner` |
@@ -152,6 +154,109 @@ workspace, and project mode, but does not compare the entire configuration.
 | `gui` | `allow_network` defaults to off |
 | `drawio` | Optional `executable` path |
 | `browser`, `expert` | JSON `config` path. Expert also accepts inline `settings`. |
+
+### Reading long-term memory
+
+The `memory` module is enabled explicitly. A manifest for `--modules` gives
+access to searching and reading notes. In `--config`, use the same fields
+beside `runtime`.
+
+```json
+{
+  "modules": [
+    {"factory": "memory", "settings": {
+      "directory": "private-notes",
+      "individual_scope": "project-a",
+      "include_cores": false
+    }},
+    {"factory": "finish"}
+  ],
+  "tool_allowlist": ["memory_search", "memory_read", "finish"]
+}
+```
+
+A relative path is resolved from the manifest directory or `module_base_dir`.
+Choose a separate private directory outside the workspace and the session
+directory. On Linux it must be owned by the user and closed to others
+(mode `0700`). On first run Pavlusha creates an empty `pavlusha-memory.sqlite3`
+database. Keep it in a trusted directory. Path checking does not protect
+against another process simultaneously replacing its components.
+
+The `memory_list`, `memory_search`, and `memory_read` actions are available
+for the `global` scope and the profile's `individual` scope. Responses enter
+the session history and model requests. These tools cannot write notes.
+
+With `include_cores: true`, the model also receives published blocks from
+global and individual memory even without search and read permissions. Their
+versions are fixed for the context epoch and restored on `--resume`. Changing
+the database, individual scope, or this flag requires a new session. Profile
+preview with memory is rejected before the database is opened.
+
+The example above grants search and read access. Add `memory_list` to
+`tool_allowlist` to let the agent list notes as well.
+
+### Meta agents and idle memory processing
+
+Python applications can use `build_meta_agent` and `build_global_meta_agent`
+from `pavlusha.meta` to manage individual and global memory. Idle processing
+with `SleepSession` requires `allow_publish=True`. Writing notes and refuting
+hypotheses require separate grants. These features are available only in Python.
+
+### Restricting individual tools
+
+In JSON for `--modules` or `--config`, restrict actions inside enabled
+modules. For example, this `--modules` manifest allows listing directories,
+reading files, and finishing the task.
+
+```json
+{
+  "modules": [{"factory": "filesystem"}, {"factory": "finish"}],
+  "tool_allowlist": ["list_directory", "read_file", "finish"]
+}
+```
+
+Without `tool_allowlist`, all actions of enabled modules are available,
+subject to the current phase. An explicit list must include `finish` and,
+for `project_state`, `project_init`, `project_update`, and
+`project_review_complete`. If `programmatic` has nested tools, include them
+and `execute_program`. Initial filling through `ods_create` also requires
+`ods_edit`. An empty list, duplicates, and unknown names are errors. On
+resume, the permission set must match.
+
+A child agent with an automatically created profile inherits only permitted
+actions from its available modules. A separately specified child profile
+has its own permissions. Check them before enabling delegation.
+
+The list restricts tool calls. For example, permitted `shell` and
+`execute_program` can still write files even when `write_file` is disabled.
+Use folder permissions to protect directories.
+
+### Access to individual folders in the CLI (Linux, Bubblewrap)
+
+Without `--folders-json`, the agent sees the whole workspace. To open only
+`docs` for reading and `out` for writing, create both folders first and pass
+the rules as one argument.
+
+```sh
+base=$(mktemp -d)
+mkdir -p "$base/work/docs" "$base/work/out"
+./run-pavlusha.sh --preset glimmer-task --simple \
+  --workdir "$base/work" --session-dir "$base/scoped" \
+  --folders-json '{"read_only":["docs"],"read_write":["out"]}' \
+  -- 'List the files in docs and save the list to out/list.txt.'
+```
+
+Specify both lists. Two empty lists hide all workspace contents. Up to 64
+non-overlapping relative paths are allowed, without symbolic links or `.` or
+`..` segments. On `--resume`, repeat the same rules in the same order.
+Replacing a selected directory requires a new session.
+
+The flag works with both `--config` and `--modules`. Automatic project
+mapping is disabled. An explicit `project_map`, Android, delegation through
+`orchestration`, and external factories are incompatible with restrictions.
+The policy applies to workspace access. External service and network
+permissions are configured separately. This mode is not yet available in
+profiles and Perplexity Computer.
 
 ### External factories
 
@@ -753,6 +858,17 @@ All default to off. This example assumes a prepared environment.
   applies only to ADB. Screen input remains available. Use a test device
   without personal data.
 
+## HTTP without workspace access
+
+The `--web-get` flag allows the agent to make HTTP(S) GET requests through
+host networking, including local services. In a profile, add
+`{"factory":"web_get","settings":{"allow_network":true}}`. This does not
+enable shell networking. The tool makes one request in a separate Bubblewrap
+process without the workspace, returns up to 16,000 bytes of text, and does
+not follow redirects automatically. The process timeout is 15 seconds. Do
+not put secrets in URLs. Response content is untrusted and may enter the
+journal and model requests.
+
 ## Private display and browser
 
 Install the GUI extras, Xvfb, and X11. The browser also needs Epiphany,
@@ -794,6 +910,24 @@ and `network: true` in `gui_start` for host network access. The Epiphany
 helper disables nested WebKit sandboxing because WebKit could not create
 another namespace on the test host. The outer Bubblewrap sandbox stays
 active with a writable workspace. Use a separate copy without secrets.
+
+### Dexter on the private display
+
+For Linux, install the `.[dexter]` extras and run a trusted local Dexter-1
+server with binary protocol 106 separately. In CLI mode with individual
+module flags, add `--gui --dexter-port 8765`, substituting your server's
+port. In Python, pass `gui=True, dexter_port=8765` to `assemble`. In an
+explicit permission list, include `gui_act` and `gui_start`.
+
+The flag allows sending private window frames, pointer state, and the
+instruction to the server at `127.0.0.1`. For authorization, set the same
+`DEXTER_SERVER_KEY` in the server and Pavlusha environments. The client sends
+the key separately from the tool arguments. Application network access remains off by default.
+
+After `gui_start`, request one gesture, for example
+`{"action":"gui_act","instruction":"Click the Apply button."}`. Check the
+result from the new frame. If the connection drops, the press may already
+have happened. If no frame is available, call `view_gui` first.
 
 ## Single-page browser diagnostics
 
@@ -955,3 +1089,27 @@ Journal recovery never reruns tools.
 boundary together. A new epoch can include some earlier messages and resets
 repetition detection. Rewriting the whole journal after each action can
 be expensive in long sessions.
+
+## Profile preview without a model
+
+From the repository root, run `python -m pavlusha.preview examples/glimmer.task.config.json`.
+The preview uses an empty temporary workspace and a placeholder task named `Preview`.
+The JSON contains the first system instruction and the schema before adapter
+transformations. The `declared` field lists registered actions, `advertised`
+lists actions from the schema, and `available_now` lists actions available
+in the current phase. For example, at project start the schema may include
+shell, although only `project_init` is available.
+
+Supported modules include shell, finish, filesystem, project_state,
+interactive, processes, project_map, images, loop_detection, web_get, gui,
+recent_messages, and reasoning_code. Other modules, external factories,
+`module_base_dir`, managed servers, and memory profiles cause the preview
+to fail. It does not check whether external services work.
+
+## Upgrading from 0.14
+
+Back up the journal and inspect the workspace before migrating from 0.14.
+Compatibility with every 0.14 session has not been verified.
+
+When resuming, keep the same ordered folder policy, action permissions,
+memory settings, and Dexter port. Start a new session to change them.

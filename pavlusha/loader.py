@@ -38,6 +38,7 @@ def _check_keys(data, allowed, label):
 _FLAGS = {
     "recent_messages": "recent_messages",
     "shell": "shell",
+    "web_get": "web_get",
     "processes": "processes",
     "project_state": "project",
     "project_map": "project_map",
@@ -52,6 +53,7 @@ _FLAGS = {
 _SETTINGS = {
     "project_state": ("review_every", "combined_review"),
     "gui": ("allow_network",),
+    "web_get": ("allow_network",),
     "office": ("enable_basic_macro", "enable_calc"),
     "browser": ("config",),
     "drawio": ("executable",),
@@ -66,6 +68,7 @@ _OPTIONS = {
     "loop_detection": "reasoning_loop",
     "programmatic": "programmatic",
     "expert": "expert_config",
+    "memory": "memory_settings",
 }
 
 
@@ -79,11 +82,20 @@ class ModulePlan:
     factories: tuple
 
     def assemble(self, model, workdir, session_dir, task, **options):
+        if "tool_allowlist" in options and "tool_allowlist" in self.options:
+            raise ValueError("tool_allowlist is set by both the manifest and the caller")
         from .assembly import assemble
 
-        return assemble(
-            model, workdir, session_dir, task, extensions=self.create, **(options | self.options)
-        )
+        merged = options | self.options
+        if "memory_settings" in merged:
+            from .services.memory_config import MemoryConfig
+
+            merged["memory_config"] = MemoryConfig.parse(
+                merged.pop("memory_settings"), base=self.base,
+                workdir=Path(workdir).absolute(), session_dir=Path(session_dir).absolute(),
+            )
+        return assemble(model, workdir, session_dir, task,
+                        extensions=self.create if self.factories else None, **merged)
 
     def create(self, **context):
         context["config_dir"] = str(self.base)
@@ -104,7 +116,17 @@ class ModulePlan:
         return modules
 
 
-def _plan(base, entries):
+def _validate_tool_allowlist(value):
+    if type(value) is not list or not value:
+        raise ValueError("tool_allowlist must be a nonempty JSON array")
+    if any(type(name) is not str or not name.isidentifier() for name in value):
+        raise ValueError("tool_allowlist must contain only plain action names")
+    if len(set(value)) != len(value):
+        raise ValueError("tool_allowlist must contain distinct action names")
+    return list(value)
+
+
+def _plan(base, entries, tool_allowlist=None):
     builtins, factories = {}, []
     for entry in entries:
         if (
@@ -153,6 +175,8 @@ def _plan(base, entries):
         for key in ("config", "modules"):
             if key in options["orchestration"]:
                 options["orchestration"][key] = _path(base, options["orchestration"][key])
+    if "web_get" in builtins and builtins["web_get"].get("allow_network") is not True:
+        raise ValueError("web_get requires explicit allow_network=true")
     if "browser" in builtins:
         options["browser_config"] = _path(base, builtins["browser"].get("config"))
     if "config" in builtins.get("expert", {}):
@@ -173,6 +197,8 @@ def _plan(base, entries):
         if type(state["review_every"]) is not int or state["review_every"] < 0:
             raise ValueError("Invalid review_every")
         options["review_every"] = state["review_every"]
+    if tool_allowlist is not None:
+        options["tool_allowlist"] = tool_allowlist
     return ModulePlan(base, options, tuple(factories))
 
 
@@ -185,7 +211,7 @@ def load_manifest(path, workdir, *, assembly=False):
     )
     if not isinstance(data, dict) or not isinstance(data.get("modules"), list):
         raise ValueError("Manifest requires a modules array")
-    allowed = {"modules", "module_base_dir"}
+    allowed = {"modules", "module_base_dir", "tool_allowlist"}
     if assembly:
         allowed.add("runtime")
         if not isinstance(data.get("runtime"), dict):
@@ -194,7 +220,10 @@ def load_manifest(path, workdir, *, assembly=False):
     base = _path(path.parent, data.get("module_base_dir", "."))
     if base.is_relative_to(Path(workdir).resolve()):
         raise ValueError("Keep module_base_dir outside the workspace")
-    plan = _plan(base, data["modules"])
+    tool_allowlist = (
+        _validate_tool_allowlist(data["tool_allowlist"]) if "tool_allowlist" in data else None
+    )
+    plan = _plan(base, data["modules"], tool_allowlist=tool_allowlist)
     if "drawio_executable" in plan.options and Path(plan.options["drawio_executable"]).is_relative_to(
         Path(workdir).resolve()
     ):

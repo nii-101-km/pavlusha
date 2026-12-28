@@ -58,6 +58,28 @@ def module_options(parser, args):
     return args
 
 
+def _bind_folders(parser, values, work, backend):
+    import json
+    import sys
+
+    from .loader import _invalid_constant, _unique
+
+    if len(values) != 1:
+        parser.error("--folders-json may be used only once")
+    if sys.platform != "linux" or backend not in ("auto", "bubblewrap"):
+        parser.error("--folders-json requires Linux with the bubblewrap sandbox")
+
+    from .backends.bubblewrap import Bubblewrap
+    from .backends.bubblewrap.folders import FolderPolicy
+
+    try:
+        policy = json.loads(values[0], object_pairs_hook=_unique, parse_constant=_invalid_constant)
+        plan = FolderPolicy.parse(policy).bind(work)
+    except (ValueError, OSError, RecursionError):
+        parser.error("--folders-json is invalid or refers to unavailable folders")
+    return Bubblewrap(folder_plan=plan)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="pavlusha", allow_abbrev=False, argument_default=argparse.SUPPRESS
@@ -108,6 +130,7 @@ def main(argv=None):
     parser.add_argument(
         "--office-basic", action="store_true", help="Also allow Basic macros with workspace access"
     )
+    parser.add_argument("--dexter-port", type=int, help="Allow gui_act to send private screenshots to local Dexter (--gui)")
     parser.add_argument("--gui", action="store_true", help="Private display and screenshot actions")
     parser.add_argument(
         "--gui-network", action="store_true", help="Allow gui_start to request host networking"
@@ -136,7 +159,10 @@ def main(argv=None):
     parser.add_argument("--review-every", type=int)
     parser.add_argument("--timeout", type=int)
     parser.add_argument("--sandbox", dest="backend", choices=("auto", "bubblewrap"))
+    parser.add_argument("--folders-json", action="append", help="Inline strict JSON folder policy (Linux bubblewrap only)")
     parser.add_argument("--network", action="store_true")
+    parser.add_argument("--web-get", action="store_true",
+                        help="Allow HTTP(S) GET on the host network, including local services")
     parser.add_argument("--android9", action="store_true", help="Enable Android emulator tools")
     parser.add_argument(
         "--android-device-changes", action="store_true", help="Allow mutating android_adb operations"
@@ -176,6 +202,7 @@ def main(argv=None):
     parser.add_argument("task")
     args = vars(parser.parse_args(argv))
     work, directory, task = (args.pop(k) for k in ("workdir", "session_dir", "task"))
+    folders_values = args.pop("folders_json", None)
     resume = args.pop("resume", False)
     child_window = args.pop("child_window", False)
     server_flags = {
@@ -233,6 +260,8 @@ def main(argv=None):
                         allow_device_changes=args.pop("android_device_changes", False),
                     )
                 options.update(module_options(parser, args))
+        if folders_values is not None:
+            options["backend"] = _bind_folders(parser, folders_values, work, options.get("backend", "auto"))
         options["live"] = live
         options["child_window"] = child_window
         options.update(diagnostics)

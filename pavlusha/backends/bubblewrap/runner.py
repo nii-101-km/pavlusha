@@ -25,17 +25,18 @@ def run_shell(
     gpu: bool = False,
     kvm: bool = False,
     gpu_uuid: str | None = None,
+    folder_plan=None,
 ) -> ShellResult:
     """Run a bounded sandbox command and return its output before admission checks."""
     options = {'network': network, 'gpu': gpu, 'kvm': kvm}
     if gpu_uuid is not None:
         options['gpu_uuid'] = gpu_uuid
-    argv = build_bwrap_command(workdir, command, helper=helper, **options)
+    argv = build_bwrap_command(workdir, command, helper=helper, folder_plan=folder_plan, **options)
     return _execute(argv, command, network, timeout)
 
 
-def run_workspace(workdir, helper, name, args, timeout, executable):
-    argv = build_bwrap_command(workdir, None, helper=helper, network=False)
+def run_workspace(workdir, helper, name, args, timeout, executable, *, folder_plan=None):
+    argv = build_bwrap_command(workdir, None, helper=helper, network=False, folder_plan=folder_plan)
     worker = "/opt/pavlusha/workspace_worker.py"
     argv += ["--ro-bind", str(Path(__file__).with_name("workspace_worker.py")), worker,
              "--setenv", "HOME", "/tmp", "--setenv", "XDG_CACHE_HOME", "/tmp/.cache",
@@ -72,8 +73,8 @@ def run_workspace(workdir, helper, name, args, timeout, executable):
     return {"error": result.stderr[-500:] or "Invalid workspace worker response"}
 
 
-def run_office(workdir, helper, name, args, timeout):
-    argv = build_bwrap_command(workdir, None, helper=helper, network=False)
+def run_office(workdir, helper, name, args, timeout, *, folder_plan=None):
+    argv = build_bwrap_command(workdir, None, helper=helper, network=False, folder_plan=folder_plan)
     argv += [
         "--ro-bind", str(Path(__file__).with_name("office")), "/opt/pavlusha/office",
         "--setenv", "HOME", "/tmp",

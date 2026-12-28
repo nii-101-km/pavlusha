@@ -1,9 +1,25 @@
-# Pavlusha 0.14.0
+# Pavlusha 0.15.0
+
+## Changes
+
+- Inspect a supported JSON profile before starting a model with `python -m pavlusha.preview examples/glimmer.full.config.json`. Preview uses an empty temporary workspace and distinguishes declared tools, tools advertised to the model, and tools available on the first turn. It rejects external factories, memory profiles, and managed servers.
+- Grant `web_get` separately from shell networking with `--web-get` or `{"factory":"web_get","settings":{"allow_network":true}}`. The tool makes one HTTP(S) GET in a Bubblewrap process without the workspace. It rejects credentials in URLs, reports redirects without following them, and reads up to 16,000 bytes of text for the response. The process timeout is 15 seconds.
+- Use `--folders-json` on Linux to give Bubblewrap up to 64 non-overlapping workspace folders. Supply both `read_only` and `read_write` arrays. Two empty arrays hide the workspace. This mode disables automatic project mapping and excludes explicit project maps, delegation, Android, and extensions.
+- Restrict enabled actions with a top-level `tool_allowlist` in JSON or the corresponding Python argument. Include `finish`, required project actions, and any authorized nested tools alongside `execute_program`. Turn-specific restrictions still apply.
+- Enable read-only memory tools with the `memory` factory, a private `directory`, and an `individual_scope`. The agent can read global and individual notes. Set `include_cores` explicitly to include memory cores in the context.
+- Python applications can build Meta agents and opt into idle memory processing with `SleepSession`. Publishing requires explicit permission. Note writes and refutations have separate grants.
+- Add `--gui --dexter-port PORT` to enable `gui_act` for one mouse gesture. This grants a local Dexter server access to private display frames, pointer state, and the instruction. Check the resulting screenshot before retrying an uncertain gesture.
+
+## Upgrading from 0.14
+
+For sessions using these features, keep the same ordered folder policy, action permissions, memory settings, and Dexter port when resuming. Start a fresh session to change them.
+
+## Pavlusha 0.14.0
 
 Pavlusha now runs on [PavCore 0.1.0](https://github.com/nii-101-km/pavcore).
 The Linux CLI and local web launcher share the same modular agent runtime.
 
-## Changes
+### Changes
 
 - Assemble agents from JSON profiles or module lists. Choose tools, model adapters, and sandbox permissions per task.
 - Delegate work to local agents, coordinate two peers, or run background workers from Codex. The local Perplexity Computer executor supports queued jobs, cancellation, and change reports.
@@ -11,7 +27,7 @@ The Linux CLI and local web launcher share the same modular agent runtime.
 - Manage llama.cpp servers across sessions and temporarily release a model for GPU work. Optional KV snapshots preserve context during supported operations.
 - Use isolated file, GUI, browser, document, diagram, and Android tools on supported Linux systems.
 
-## Upgrading from 0.13
+### Upgrading from 0.13
 
 Start a new session and use the 0.14 profiles. The old session format is incompatible.
 Keep existing workspaces and journals backed up. Review tool grants before running a profile.

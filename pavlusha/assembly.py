@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 
 from pavcore import (
@@ -16,6 +17,10 @@ from .modules.gpu_shell import GpuShell, gpu_access
 from .modules.gui import Gui
 from .modules.images import Images
 from .modules.interactive import completion, interactive
+from .modules.memory import Memory
+from .modules.meta_core import MetaCore
+from .modules.meta_lookup import MetaLookup
+from .modules.meta_notes import MetaNotes
 from .modules.office import Office
 from .modules.orchestration import Orchestration
 from .modules.processes import Processes
@@ -23,6 +28,7 @@ from .modules.programmatic import Programmatic
 from .modules.project_state import ProjectState
 from .modules.reasoning_code import ReasoningCode
 from .modules.shell import Shell
+from .modules.web_get import WebGet
 from .modules.workspace import Drawio, Filesystem
 from .services.browser import BrowserService
 from .services.collaboration import Mailbox
@@ -40,7 +46,8 @@ from .services.recovery import GenerationRecovery
 from .services.reasoning_loop import ReasoningGuard
 from .services.request_trace import RequestTrace
 from .services.retention import RecentMessages, TokenWindow
-from .services.sandbox import Access, SandboxService, select_backend
+from .services.sandbox import Access, SandboxService, bound_folder_plan, select_backend
+from .services.tool_scope import permits_action, resolve_tools
 from .services.turns import ClassicActions, ClassicTaskLoop, JournalSession, Repetition
 
 
@@ -70,6 +77,7 @@ def assemble(
     images=None,
     gui=False,
     gui_network=False,
+    dexter_port=None,
     browser_config=None,
     android9=None,
     office=False,
@@ -82,6 +90,7 @@ def assemble(
     expert_config=None,
     reasoning_loop=True,
     shell=True,
+    web_get=False,
     processes=None,
     project_map=None,
     extensions=None,
@@ -95,6 +104,8 @@ def assemble(
     orchestration=None,
     child_window=False,
     collaboration=None,
+    tool_allowlist=None,
+    memory_config=None,
 ):
     work = Path(workdir).resolve(strict=True)
     directory = Path(session_dir).resolve()
@@ -110,6 +121,14 @@ def assemble(
         history_context_high=history_context_high,
     )
     provider = select_backend(backend) if isinstance(backend, str) else backend
+    folder_plan = bound_folder_plan(provider)
+    if folder_plan is not None:
+        # These paths can inspect or copy files on the host without consulting Bubblewrap.
+        if project_map or any(option is not None for option in (orchestration, android9, extensions)):
+            raise ValueError("Selected folders cannot be combined with project map, orchestration, Android or extensions")
+        project_map = False
+    if dexter_port is not None and not gui:
+        raise ValueError("--dexter-port requires --gui")
     if gui_network and not gui:
         raise ValueError("--gui-network requires --gui")
     if drawio_executable and not drawio:
@@ -141,6 +160,11 @@ def assemble(
         model = model.build(api_key=api_key, llama_server=server.controller if server else None)
     caps = sandbox.capabilities
     features = [Shell(caps, access)] if shell else []
+    if type(web_get) is not bool:
+        raise ValueError("web_get must be boolean")
+    if web_get:
+        # A separate grant. Never enable network for the workspace shell here.
+        features.append(WebGet(Access(network=True)))
     if reasoning_loop is True:
         reasoning_loop = {}
     if reasoning_loop is not False:
@@ -203,7 +227,7 @@ def assemble(
         if not caps.gui:
             raise ValueError("Selected sandbox cannot provide a private GUI")
         services.append(GuiService())
-        features.append(Gui())
+        features.append(Gui(dexter_port))
     if browser_config is not None:
         browser = BrowserService(browser_config, work)
         services.append(browser)
@@ -212,6 +236,13 @@ def assemble(
         if not (caps.processes and caps.read_files and caps.workspace == "/work"):
             raise ValueError("Android 9 requires sandboxed processes and file access in /work")
         features.append(create_android9(settings=android9, context={"workdir": work}))
+    if memory_config is not None:
+        from .services.memory_config import MemoryConfig
+
+        if type(memory_config) is not MemoryConfig:
+            raise ValueError("Invalid memory configuration")
+        features.append(Memory(memory_config, memory_config.individual_scope,
+                               include_cores=memory_config.include_cores))
     if extensions is not None:
         extra = extensions(
             workdir=str(work),
@@ -226,6 +257,35 @@ def assemble(
     if visual:
         services.append(Observations(directory))
     journal = Journal(directory, work, task, resume=resume, project=project, visual=visual)
+    if dexter_port is not None:
+        journal.identity["dexter_port"] = dexter_port
+    for feature in features:
+        if isinstance(feature, (MetaNotes, MetaLookup)):
+            if tool_allowlist is None:
+                raise ValueError("Meta notes require an explicit tool_allowlist")
+            identity = feature.session_identity(work, directory)
+            if journal.identity.setdefault("meta_notes", identity) != identity:
+                raise ValueError("Meta lookup and edits must use the same memory store and scope")
+        if isinstance(feature, MetaCore):
+            if tool_allowlist is None:
+                raise ValueError("Meta core requires an explicit tool_allowlist")
+            identity = feature.session_identity(work, directory)
+            if journal.identity.setdefault("meta_core", identity) != identity:
+                raise ValueError("Meta core modules must use the same memory store, scope, grant and limit")
+        if isinstance(feature, Memory):
+            if feature.managed:
+                from .modules.memory import MemoryDatabase
+
+                services.append(MemoryDatabase(feature, work, directory))
+                journal.requires = (*journal.requires, MemoryDatabase.name)
+            else:
+                journal.identity["memory"] = feature.session_identity(work)
+    if "meta_notes" in journal.identity and "meta_core" in journal.identity:
+        notes_id, core_id = journal.identity["meta_notes"], journal.identity["meta_core"]
+        if notes_id.get("store_id") != core_id.get("store_id") or notes_id.get("scope") != core_id.get("scope"):
+            raise ValueError("Meta notes and core must use the same memory store and scope")
+    if folder_plan is not None:
+        journal.identity["folder_plan"] = folder_plan.to_dict()
     if processes and not caps.processes:
         raise ValueError("Selected sandbox cannot run processes")
     if processes or (processes is None and project and caps.processes):
@@ -265,7 +325,27 @@ def assemble(
         )
         services.append(box)
         features.append(Collaboration(box))
-    policy = AllowTools(*(tool.name for module in features if isinstance(module, ToolModule) for tool in module.tools))
+    enabled = tuple(t.name for m in features if isinstance(m, ToolModule) for t in m.tools)
+    allowed = None
+    if tool_allowlist is None:
+        policy = AllowTools(*enabled)
+    else:
+        nested = next((m.allowed for m in features if isinstance(m, Programmatic)), ())
+        allowed = resolve_tools(tool_allowlist, enabled, project=project, nested=nested)
+        if "context_commit" in allowed and any(
+            isinstance(m, MetaCore) and not m.publish_granted for m in features
+        ):
+            raise ValueError("context_commit requires a core publish grant")
+        journal.identity["tool_allowlist"] = sorted(allowed)
+        policy = partial(permits_action, allowed)
+        if orchestration == {}:
+            # Only the automatically derived child shares this grant.
+            inherited = {entry["factory"] for entry in profile["modules"]}
+            names = {t.name for m in features if isinstance(m, ToolModule)
+                     and m.name in inherited for t in m.tools}
+            if "gpu_shell" in inherited:
+                names.discard("shell_gpu")
+            profile["tool_allowlist"] = sorted(allowed & (names | {"finish"}))
     modules = [
         sandbox,
         *services,
@@ -275,7 +355,7 @@ def assemble(
         ClassicTaskLoop(),
         window,
         GenerationRecovery(),
-        ClassicActions(policy, recover_invalid_actions=True),
+        ClassicActions(policy, allowed=allowed, recover_invalid_actions=True),
         Repetition(),
         *features,
         ClassicGeneration(),

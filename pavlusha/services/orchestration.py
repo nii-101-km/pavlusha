@@ -191,6 +191,11 @@ class Delegation(Module):
             self.path.write_text(content, encoding="utf-8")
         self.pool = Workers(self.root, ["child=" + str(self.path)])
         config, options, plan, _ = self.pool.profiles["child"]
+        if "memory_settings" in plan.options:
+            from .memory_config import MemoryConfig
+
+            MemoryConfig.parse(plan.options["memory_settings"], base=plan.base,
+                               workdir=self.work, session_dir=self.root.parent)
         if "orchestration" in plan.options:
             raise ValueError("Recursive delegation is disabled")
         for path in (

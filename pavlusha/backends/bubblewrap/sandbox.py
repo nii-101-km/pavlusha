@@ -49,6 +49,7 @@ def build_bwrap_command(
     gpu: bool = False,
     kvm: bool = False,
     gpu_uuid: str | None = None,
+    folder_plan=None,
 ) -> list[str]:
     if gpu_uuid is not None and not gpu:
         raise ValueError('gpu_uuid requires GPU access')
@@ -92,9 +93,21 @@ def build_bwrap_command(
         if device.is_symlink() or not device.is_char_device() or not os.access(device, os.R_OK | os.W_OK):
             raise OSError('KVM access requires a readable and writable host character device: /dev/kvm')
         args += ['--dev-bind', '/dev/kvm', '/dev/kvm']
+    args += ["--tmpfs", "/tmp"]
+    if folder_plan is None:
+        args += ["--bind", str(workdir), "/work"]
+    else:
+        from .folders import BoundFolderPlan
+
+        if type(folder_plan) is not BoundFolderPlan or Path(folder_plan.root) != workdir:
+            raise ValueError("Folder plan does not match workspace")
+        if any(workdir.is_relative_to(path) or Path(path).is_relative_to(workdir)
+               for path in _existing_system_paths()):
+            raise ValueError("Workspace overlaps a shared system directory")
+        launcher = str(Path(__file__).with_name("folders.py"))
+        args = ["/usr/bin/python3", "-ISB", launcher, folder_plan.to_json(), *args,
+                "@pavlusha-folders"]
     args += [
-        "--tmpfs", "/tmp",
-        "--bind", str(workdir), "/work",
         "--chdir", "/work",
         "--clearenv",
         "--setenv", "HOME", "/work",

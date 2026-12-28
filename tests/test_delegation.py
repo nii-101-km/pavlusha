@@ -78,6 +78,23 @@ class DelegationTests(unittest.TestCase):
             self.assertEqual(service.run("42", child_id=child["child_id"])["status"], "finished")
         self.assertEqual(seen, ["running", "running"])
 
+    def test_default_child_inherits_action_subset(self):
+        agent = self.agent(tool_allowlist=["delegate_agent", "read_file", "finish"])
+        requests = []
+        steps = iter([dict(action="delegate_agent", task="child", inputs=[]),
+                      dict(action="finish", summary="child done"),
+                      dict(action="finish", summary="done")])
+
+        def generate(messages, **opts):
+            schema = opts["response_format"]["json_schema"]["schema"]
+            requests.append({b["properties"]["action"]["const"] for b in schema.get("anyOf", [schema])})
+            return ProviderTurn(json.dumps(next(steps)), "", "stop")
+
+        with patch.object(ChatProvider, "worker_completion", side_effect=generate):
+            self.assertEqual(agent.chat("test"), "done")
+        self.assertEqual(requests[1], {"read_file", "finish"})
+        self.assertEqual(requests[0], requests[2])
+
     def test_roundtrip(self):
         (self.work / "in").write_text("14")
         (self.work / "secret").write_text("unselected")

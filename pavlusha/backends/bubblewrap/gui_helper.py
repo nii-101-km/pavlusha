@@ -213,6 +213,14 @@ def main() -> None:
             output = io.BytesIO()
             image.save(output, format="PNG")
             sys.stdout.buffer.write(output.getvalue())
+        elif kind == "release_buttons":
+            # Internal recovery only. Never synthesize a press.
+            mask = X.Button1Mask | X.Button3Mask | X.Button4Mask | X.Button5Mask
+            for button in (1, 3, 4, 5):
+                xtest.fake_input(d, X.ButtonRelease, button)
+            d.sync()
+            if root.query_pointer().mask & mask:
+                raise RuntimeError("mouse release failed")
         elif kind == "click":
             click(d, X, xtest, action)
         elif kind == "double_click":

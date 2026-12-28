@@ -13,7 +13,10 @@ class Gui(ToolModule):
 
     requires = (*ToolModule.requires, "gui_service", "observations")
 
-    def __init__(self):
+    def __init__(self, dexter_port=None):
+        if dexter_port is not None and (type(dexter_port) is not int or not 1 <= dexter_port <= 65535):
+            raise ValueError("dexter_port must be an integer between 1 and 65535")
+        self.dexter_port = dexter_port
         text = {"type": "string", "minLength": 1}
         delay = {"type": "number", "minimum": 0, "maximum": 10}
         x = {"type": "integer", "minimum": 0, "maximum": 799}
@@ -40,10 +43,17 @@ class Gui(ToolModule):
              ("key", "duration")),
             ("gui_close", "Close the application and private display.", {}, ()),
         ]
-        super().__init__("gui", [
+        tools = [
             declare(name, desc, dict(props, delay=delay), required,
                     lambda args, ctx, kind=name: self.call(kind, args))
-            for name, desc, props, required in specs])
+            for name, desc, props, required in specs]
+        if dexter_port is not None:
+            tools.append(declare(
+                "gui_act", "Describe one mouse gesture in English for local Dexter. "
+                "Check the fresh screenshot before retrying any uncertain action.",
+                {"instruction": {"type": "string", "minLength": 1, "maxLength": 300}},
+                ("instruction",), lambda args, ctx: self.call("gui_act", args, ctx)))
+        super().__init__("gui", tools)
 
     def start(self, modules):
         self.service = modules["gui_service"]
@@ -58,9 +68,16 @@ class Gui(ToolModule):
                 "Check saved files before repeating actions.")))
         return tools
 
-    def call(self, kind, args):
+    def call(self, kind, args, ctx=None):
         try:
-            result, frame = self.service.perform(kind, args)
+            if kind == "gui_act":
+                if self.dexter_port is None:
+                    return Outcome({"error": "gui_act_not_granted"})
+                cancelled = ctx.should_cancel if ctx is not None else None
+                result, frame = self.service.perform_dexter(
+                    self.dexter_port, args.get("instruction"), cancelled)
+            else:
+                result, frame = self.service.perform(kind, args)
             if kind == "gui_start" and result.get("state") == "alive":
                 self.restarted = False
         except ProcessCleanupError:

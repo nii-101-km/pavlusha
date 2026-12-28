@@ -14,8 +14,9 @@ from .sandbox import build_bwrap_command
 
 class ProcessManager:
     """No arbitrary PID controls or adoption of commands from previous sessions."""
-    def __init__(self, workdir, *, helper, allow_network=False, allow_kvm=False):
+    def __init__(self, workdir, *, helper, allow_network=False, allow_kvm=False, folder_plan=None):
         self.workdir = workdir
+        self.folder_plan = folder_plan
         self.helper = helper
         self.allow_network = allow_network
         self.allow_kvm = allow_kvm
@@ -83,7 +84,7 @@ class ProcessManager:
                     return {'error': 'process_limit', 'limit': 4}
                 if len(self.entries) >= 64:
                     return {'error': 'process_session_limit', 'limit': 64}
-                command = build_bwrap_command(self.workdir, data['command'], helper=self.helper, network=data['network'], kvm=data['kvm'])
+                command = build_bwrap_command(self.workdir, data['command'], helper=self.helper, network=data['network'], kvm=data['kvm'], folder_plan=self.folder_plan)
                 try:
                     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                                stderr=subprocess.STDOUT, start_new_session=True)

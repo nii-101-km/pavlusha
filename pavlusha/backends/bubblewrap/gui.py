@@ -203,11 +203,12 @@ class PrivateDisplay:
                     DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/pavlusha-gui-bus",
                 )
                 environment.pop("WAYLAND_DISPLAY", None)
+                environment.pop("DEXTER_SERVER_KEY", None)
                 server = subprocess.Popen(
                     [os.getenv("PAVLUSHA_GUI_XVFB", "Xvfb"), f":{number}", "-screen", "0",
                      f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp", "-auth", str(self.auth)],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    start_new_session=True,
+                    env=environment, start_new_session=True,
                 )
                 self.server = server
                 deadline = time.monotonic() + 3.0
@@ -396,9 +397,10 @@ class GuiObservation:
 class GuiRuntime:
     """One optional long-lived GUI application inside the existing bubblewrap policy."""
 
-    def __init__(self, workdir: Path, state_dir: Path, *, network_allowed: bool, helper: Path):
+    def __init__(self, workdir: Path, state_dir: Path, *, network_allowed: bool, helper: Path, folder_plan=None):
         ensure_gui_dependencies()
         self.workdir = Path(workdir)
+        self.folder_plan = folder_plan
         self.directory = Path(state_dir) / "gui-runtime"
         self.directory.mkdir(parents=True, exist_ok=True)
         self.network_allowed = network_allowed
@@ -463,6 +465,28 @@ class GuiRuntime:
         parts = frame.message()["content"]
         return result, (parts[0]["text"], parts[1]["image_url"]["url"])
 
+    def perform_dexter(self, port, instruction, cancelled=None):
+        if type(port) is not int or not 1 <= port <= 65535:
+            return {"action": "gui_act", "error": "Invalid Dexter port."}, None
+        if not isinstance(instruction, str) or not 1 <= len(instruction) <= 300:
+            return {"action": "gui_act", "error": "Invalid Dexter instruction."}, None
+        from .dexter_runner import run_dexter
+
+        self.latest = None
+        if self.display is None or self.process is None or self.process.poll() is not None:
+            return {"action": "gui_act", "error": "gui_session_not_started"}, None
+        result = run_dexter(self.display, port, instruction, cancelled)
+        try:
+            _, frame = self.perform("view_gui", {"delay": 0.1})
+        except ProcessCleanupError:
+            raise
+        except (AgentError, OSError, ValueError):
+            frame = None
+        if frame is None:
+            self.latest = None
+            result = dict(result, observation="Screenshot unavailable. Check the display before retrying.")
+        return result, frame
+
     def close(self) -> None:
         self.latest = None
         try:
@@ -493,7 +517,7 @@ class GuiRuntime:
     def _bwrap_argv(self, command: str, *, network: bool) -> list[str]:
         if self.display is None or self.display.socket_path is None or self.display.number is None:
             raise GuiError("private display is not active")
-        argv = build_bwrap_command(self.workdir, command, network=network, helper=self.helper)
+        argv = build_bwrap_command(self.workdir, command, network=network, helper=self.helper, folder_plan=self.folder_plan)
         try:
             command_index = argv.index("/bin/bash")
         except ValueError as exc:

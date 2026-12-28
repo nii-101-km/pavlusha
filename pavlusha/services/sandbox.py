@@ -40,6 +40,7 @@ class Access:
 
 class Display(Protocol):
     def perform(self, kind: str, args: dict) -> tuple[dict, tuple[str, str] | None]: ...
+    def perform_dexter(self, port: int, instruction: str, cancelled: Callable[[], bool] | None = None) -> tuple[dict, tuple[str, str] | None]: ...
     def close(self) -> None: ...
 
 
@@ -69,6 +70,14 @@ def select_backend(name="auto") -> Backend:
     from ..backends.bubblewrap import Bubblewrap
 
     return Bubblewrap()
+
+
+def bound_folder_plan(backend):
+    if sys.platform != "linux":
+        return None
+    from ..backends.bubblewrap import Bubblewrap
+
+    return backend.folder_plan if isinstance(backend, Bubblewrap) else None
 
 
 class SandboxService(Module):

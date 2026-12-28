@@ -69,7 +69,7 @@ class ProgramRunner:
         self.dispatch = dispatch
         self.cancelled = cancelled
 
-    def run(self, workdir, helper, code):
+    def run(self, workdir, helper, code, *, folder_plan=None):
         with (
             tempfile.TemporaryDirectory(prefix="pavlusha-program-") as tmp,
             socket.socket(socket.AF_UNIX) as server,
@@ -82,7 +82,7 @@ class ProgramRunner:
             server.bind(str(root / "rpc.sock"))
             server.listen(1)
             server.setblocking(False)
-            argv = build_bwrap_command(workdir, None, helper=helper, network=False)
+            argv = build_bwrap_command(workdir, None, helper=helper, network=False, folder_plan=folder_plan)
             argv += [
                 "--ro-bind",
                 tmp,

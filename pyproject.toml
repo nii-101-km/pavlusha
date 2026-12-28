@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pavlusha"
-version = "0.14.0"
+version = "0.15.0"
 requires-python = ">=3.10"
 dependencies = ["pavcore==0.1.0", "tree-sitter>=0.25,<0.26", "tree-sitter-python>=0.25,<0.26", "Pillow>=10"]
 license = "MIT"
@@ -21,6 +21,7 @@ include = ["pavlusha*"]
 [project.optional-dependencies]
 orchestrator = ["mcp>=1.12,<2"]
 gui = ["python-xlib>=0.33,<1"]
+dexter = ["python-xlib>=0.33,<1", "msgpack>=1,<2", "websockets>=16,<17"]
 browser = ["websocket-client>=1.8,<2"]
 
 [tool.setuptools.package-data]
