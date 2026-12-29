@@ -1,0 +1,123 @@
+<style>
+#dialog-core{width:min(610px,94vw);max-height:90dvh;padding:20px;border:1px solid var(--border);border-radius:18px;color:var(--ink)}
+#dialog-core::backdrop{background:#102e2973}
+#dialog-core header,#dialog-core footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0}
+#dialog-core h2{margin:0;overflow-wrap:anywhere}
+#dialog-core summary{cursor:pointer;color:var(--accent)}
+#dialog-core section{margin:16px 0}
+#dialog-core small,#core-status{font-size:13px;color:var(--muted)}
+#dialog-core pre{background:var(--bg);padding:10px;overflow-wrap:anywhere;white-space:pre-wrap;max-height:22dvh;overflow:auto}
+#core-text{height:28dvh;min-height:110px;resize:vertical;font:inherit;line-height:1.55;margin-top:8px}
+#core-status[data-error=true]{color:#922d21}
+#core-save{flex-shrink:0}
+</style>
+<dialog id="dialog-core" aria-labelledby="core-title">
+  <header><div><small id="core-label"></small><h2 id="core-title"></h2></div>
+    <button id="core-close" autofocus>×</button></header>
+  <p id="core-status" role="status"></p>
+  <div id="core-body" hidden>
+    <details id="core-shared"><summary id="core-global-label"></summary><pre id="core-global"></pre></details>
+    <section><label id="core-local-label" for="core-text"></label>
+      <textarea id="core-text" autocomplete="off" readonly></textarea></section>
+    <footer><small id="core-counter"></small><button class="primary" id="core-save"></button></footer>
+  </div>
+</dialog>
+<script>
+(() => {
+  const box=$('dialog-core'), open=$('dlg-core'), close=$('core-close')
+  const body=$('core-body'), text=$('core-text'), save=$('core-save'), status=$('core-status')
+  const ru=$('dialogs').lang==='ru', t=(a,b)=>ru?a:b
+  box.lang=ru?'ru':'en'
+  open.textContent=t('Ядро','Core')
+  $('core-label').textContent=t('Память беседы','Dialog memory')
+  close.setAttribute('aria-label',t('Закрыть','Close'))
+  save.textContent=t('Сохранить','Save')
+  const request=data=>post('/api/dialogs',data)
+  let target=null, seq=0, snapshot=null, original='', busy=false, stale=false
+  const dirty=()=>snapshot && text.value!==original
+  function notify(message,error=false){
+    status.textContent=message
+    status.dataset.error=String(error)
+  }
+  function controls(){
+    const size=new TextEncoder().encode(text.value).length
+    $('core-counter').textContent=size+' / '+snapshot.limit+t(' байт',' bytes')
+    text.readOnly=busy || !snapshot.editable
+    save.hidden=!snapshot.editable
+    close.disabled=busy
+    save.disabled=!dirty() || stale || busy || size>snapshot.limit
+  }
+  function render(data){
+    snapshot=data
+    stale=false
+    $('core-global-label').textContent=t('Общее ядро','Global core')+' · v'+data.global.version
+    $('core-global').textContent=data.global.content || t('Пока пусто','Empty')
+    $('core-local-label').textContent=t('Индивидуальное ядро','Individual core')+' · v'+data.individual.version
+    text.value=data.individual.content
+    original=text.value
+    text.placeholder=t('Пока пусто','Empty')
+    notify(t('Версии в базе. Новую версию увидит следующая задача или текущая после сброса контекста.',
+      'Stored versions. New versions apply to the next task or after a context reset.'))
+    controls()
+    body.hidden=false
+  }
+  function clear(){
+    seq++
+    snapshot=null
+    original=text.value=$('core-global').textContent=''
+    $('core-shared').open=false
+    body.hidden=true
+    close.disabled=busy=false
+  }
+  function dismiss(){
+    if(!busy && (!dirty() || confirm(t('Отменить изменения?','Discard your changes?')))) box.close()
+  }
+  close.onclick=dismiss
+  box.oncancel=e=>{e.preventDefault();dismiss()}
+  box.onclose=()=>{if(!box.open)clear()}
+  $('dialogs').addEventListener('dialogchange',e=>{
+    const row=e.detail
+    if(row?.id!==target?.id || row?.core_access!==target?.core_access || row?.archived!==target?.archived){
+      clear()
+      box.close()
+    }
+    target=row
+    open.hidden=!row?.core_access
+  })
+  open.onclick=async()=>{
+    clear()
+    const token=seq
+    $('core-title').textContent=target.title
+    box.showModal()
+    if(target.core_access!=='enabled'){
+      notify(t('Ядро недоступно. Проверьте подключение исходной базы памяти.','Core unavailable. Check the original memory database.'))
+      return
+    }
+    notify(t('Загрузка…','Loading…'))
+    try{
+      const data=await request({op:'cores',id:target.id})
+      if(token===seq && box.open) render(data)
+    }catch{if(token===seq) notify(t('Не удалось открыть ядро.','Could not open core.'),true)}
+  }
+  text.oninput=controls
+  save.onclick=async()=>{
+    if(!snapshot || save.disabled || busy) return
+    if(!text.value.trim() && !confirm(t('Сохранить пустое ядро?','Save an empty core?'))) return
+    const token=seq
+    busy=true
+    controls()
+    try{
+      const data=await request({op:'save_core',id:target.id,expected:snapshot.individual.version,content:text.value})
+      if(token!==seq || !box.open) return
+      render(data)
+      notify(t('Сохранено. Изменения вступят в силу в новой задаче или после сброса контекста.',
+        'Saved. Changes apply to the next task or after a context reset.'))
+    }catch(error){
+      if(token!==seq) return
+      stale=true
+      notify(error.status===409?t('Версия изменилась. Скопируйте черновик и откройте ядро заново.',
+        'Version changed. Copy your draft and reopen the core.'):t('Сохранение не подтверждено. Проверьте версию.','Save unconfirmed. Check the version.'),true)
+    }finally{if(token===seq && snapshot){busy=false;controls()}}
+  }
+})()
+</script>

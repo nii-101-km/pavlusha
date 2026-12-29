@@ -1,4 +1,4 @@
-# Pavlusha 0.16.0
+# Pavlusha 0.17.0
 
 **English** · [Русский](README.ru.md)
 
@@ -13,14 +13,16 @@ from the terminal or use the [web launcher](#local-web-launcher).
 
 [Installation](#installation) · [Configuration](#json-configuration) · [Codex workers](#local-workers-for-codex) · [Perplexity Computer](docs/computer.en.md) · [Release notes](CHANGELOG.md)
 
+[Dialog memory](#per-dialog-memory-cores) · [Automatic sleep](#automatic-sleep) · [Meta settings and notes](#meta-settings-and-notes)
+
 ## Installation
 
 You need Python 3.10+, Linux, Bubblewrap with user namespaces enabled, and
 a model server that supports structured responses.
 
-Download both wheels from the [0.16.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.16.0).
+Download both wheels from the [0.17.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.17.0).
 In an active virtual environment, run
-`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.16.0-py3-none-any.whl`.
+`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.17.0-py3-none-any.whl`.
 Use `pavlusha` in place of `./run-pavlusha.sh` in the examples.
 
 Place [PavCore 0.1.0](https://github.com/nii-101-km/pavcore) and Pavlusha
@@ -148,6 +150,86 @@ The private `dialogs/dialogs.db` under the launcher data directory contains
 plaintext messages, drafts, paths and module names. Keep this directory private.
 Only run one launcher per data directory.
 
+### Per-dialog memory cores
+
+```bash
+pavlusha-web --memory-dir "/path/to/private-directory" --dialog-cores --edit-dialog-cores
+```
+
+Use an existing private memory database outside the workspace and a local
+model endpoint such as `http://127.0.0.1:8080/v1`. Each new web dialog gets
+its own core, even when two dialogs share a profile and working directory.
+Open **Core** to view the global core and edit the individual one (8192 UTF-8
+bytes). Omit `--edit-dialog-cores` for viewing only. Archived dialogs are
+read-only. The database must be writable to pin versions for the current
+context. Changes apply to the next task or after a context reset.
+
+The launcher keeps the binding across renames and restarts. Reopen with
+the same database to continue. Existing unbound dialogs and terminal runs
+keep their original settings. If the profile enables the `memory` module,
+it must use the same database. Its individual notes use the dialog scope
+instead of the profile scope. Cores alone grant no note tools. The model
+receives the global and individual cores, never the Meta core through this
+feature. Only use trusted profiles, tools and local servers.
+
+### Manual sleep
+
+```bash
+pavlusha-web --memory-dir "/path/to/private-directory" --dialog-cores --sleep-model examples/meta.local.json
+```
+
+Start a local model server separately and set its address in a copy of the
+[example](examples/meta.local.json). The `--sleep-model` flag authorizes model
+updates to bound dialogs’ individual cores even when manual editing is off.
+Global memory, the Meta core and notes remain unchanged.
+
+After a task finishes, select **Sleep → Run now**. Each run sends the current
+individual core and up to 8 visible exchanges or 6,000 characters to the model.
+Clarifications are included. Drafts, tool calls and unanswered requests are
+skipped. Select **Process next section** if more remains. The database saves
+progress together with the result. Review the text under **Core** for mistakes.
+
+Closing the panel keeps the run active. **Stop**, a new web dialog task or a
+Meta chat message interrupts a pending request. Committed changes stay saved.
+The panel lists the latest 20 events for this dialog since launcher startup
+without message text.
+### Automatic sleep
+
+Automatic sleep is off by default. Add `--sleep-idle-seconds 60` to the manual
+sleep command to wait one minute (range 1–86400 seconds). The launcher tracks
+web dialog and Meta chat tasks only. Terminal and desktop activity do not
+affect this timer.
+
+Each successful task queues its bound dialog once. Foreground tasks take
+priority. After a full idle interval the launcher processes one section.
+If more history remains or a foreground task interrupts the run, the dialog
+returns to the queue. Errors do not trigger retries.
+
+**Sleep → Pause** suspends automatic processing across this launcher and
+keeps the queue. **Resume** restarts the delay. A manual run also works
+while paused. It removes the dialog from the queue and processes one section.
+**Stop** cancels the current run without requeuing it.
+
+The queue and pause state last until launcher shutdown. Checkpoints persist.
+After restarting, run sleep manually or finish another task in that dialog
+to continue from its checkpoint.
+
+### Dialog notes
+
+```bash
+pavlusha-web --memory-dir "/path/to/private-directory" --dialog-cores --dialog-notes --edit-dialog-notes
+```
+
+Open **Notes** in a bound dialog to browse and search its individual notes.
+Use `--dialog-notes` with `--dialog-cores` for read access. Add
+`--edit-dialog-notes` for version history, editing and archiving existing
+notes. Archived dialogs are read-only. If versions conflict, copy your draft
+before refreshing the list.
+
+These grants cover all launcher dialogs bound to this database. They do
+not enable core editing or grant tools to the model. The launcher's main
+**Memory** button keeps its separate access settings.
+
 ### Browse memory
 
 Access is off by default. To browse notes, start the launcher with
@@ -156,10 +238,63 @@ Use the existing directory containing `pavlusha-memory.sqlite3` and the
 profile’s individual scope. Add `--memory-global` to allow global notes too.
 Open **Memory** to search titles and content, browse child notes and view sources.
 
-SQLite opens in read-only mode. Access is fixed for the launcher’s lifetime.
+SQLite opens in read-only mode by default. To edit existing individual notes,
+add `--memory-edit` alongside `--memory-scope`. This also enables version history
+and archiving. The editor loads the entire note (up to 64,000 characters).
+If another client saves first, copy your draft before refreshing. Global
+notes remain read-only. The names `meta` and `global` are reserved. Check
+existing scope names before upgrading. Access is fixed for the launcher’s lifetime.
 Changing the selected profile does not change the visible notes. Any local
 client able to load this launcher can obtain its token. Enable memory only
 on a trusted single-user machine and keep the database outside agent workspaces.
+
+### Chat with MetaPavlusha
+
+Start a trusted local model server separately. Copy [the example model
+file](examples/meta.local.json) and match its URL, backend and model alias
+to your server. Use a model JSON file, without a task profile or server
+command. The URL must use HTTP on `127.0.0.1` or `[::1]` with an explicit
+port and the `/v1` path.
+
+```sh
+pavlusha-web --memory-dir "/path/to/private-directory" --meta-model examples/meta.local.json
+```
+
+Open **Meta → New chat**. By default, sending a message grants the model access to
+the conversation, the global and Meta cores, and read-only tools for Meta’s
+own notes. Other dialogs and individual notes are excluded. **Memory cores**
+shows the latest stored versions. A running conversation keeps its pinned
+versions until the context resets. Start a new chat for fresh versions.
+
+Use an existing writable database for version bindings. The launcher stores
+chat history and session journals in plaintext under its private `meta/`
+directory, separately for each model configuration and store identity.
+Local clients with launcher access can read these chats and cores. Use only
+on a trusted single-user machine. Reopen with the same configuration to
+continue. Unfinished turns are never retried automatically.
+
+### Meta settings and notes
+
+Open **Meta → Settings** to set reasoning effort, token limit, temperature
+and response timeout (up to 3,600 seconds). Defaults are saved per launcher
+profile for new chats. Existing chats keep their original settings. The sleep
+model has a separate configuration.
+
+**Meta → Notes** shows MetaPavlusha’s long-term notes shared between its
+chats in this database. Two independent flags control writes.
+
+- `--edit-meta-notes` lets the user create and edit notes, inspect revisions,
+  archive notes and restore them.
+- `--allow-meta-write` enables the agent write toggle in Settings. Turn it on,
+  save and start a **new chat**. The model can create and update its own notes.
+  This grants no core publishing, global writes or access to ordinary dialogs.
+
+Both flags require `--meta-model`. Notes are read-only by default. Write tools
+are available for the entire authorized chat without per-write confirmation.
+Review changes in **Notes**. Turning the toggle off affects future chats only.
+To revoke write access across chats, restart without `--allow-meta-write`.
+Chats that required the grant remain available as read-only transcripts.
+Launching with the flag again restores the original grants and saved default.
 
 ## JSON configuration
 
@@ -281,6 +416,13 @@ Python applications can use `build_meta_agent` and `build_global_meta_agent`
 from `pavlusha.meta` to manage individual and global memory. Idle processing
 with `SleepSession` requires `allow_publish=True`. Writing notes and refuting
 hypotheses require separate grants. These features are available only in Python.
+
+Both builders accept `include_meta_cores=True` to include the global core
+and MetaPavlusha’s own `meta` core in model requests. This option is off by
+default. The store pins both versions for a context epoch, including when
+resuming the session. A context reset picks up newer versions. The prefix
+does not include individual notes or change tool grants. Use a writable
+store for version bindings and a model trusted to receive both cores.
 
 ### Restricting individual tools
 

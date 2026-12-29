@@ -6,6 +6,7 @@ import logging
 import multiprocessing
 import os
 import threading
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from pavcore.model_backend import WorkerStreamInterrupted
 
 from .permission_view import preview_snapshot
 from .attachment_view import preview_attachment
-from .dialog_store import DialogStore
+from .dialog_store import Conflict, DialogStore
 from .task_panel import TaskPanelCollector, TaskPanelStore, unavailable_snapshot
 from .dialog_live import LiveOutput, PauseController, PauseSignals, MAX_CLARIFICATION
 
@@ -38,7 +39,7 @@ def _worker(*args):
         _turn(*args)
 
 
-def _turn(channel, profile, work, directory, original, message, resume, cancel_event, signals, run_id):
+def _turn(channel, profile, work, directory, original, message, resume, cancel_event, signals, run_id, core_binding=None):
     from pavlusha.assembly_config import load_assembly
     from pavlusha.services.signals import PauseExit
 
@@ -64,9 +65,17 @@ def _turn(channel, profile, work, directory, original, message, resume, cancel_e
     try:
         model, options, plan, key, _ = load_assembly(profile, work)
         options["request_trace"] = False
-        state = "pending"
-        with plan.assemble(model, work, directory, original, resume=resume,
-                           api_key=os.getenv(key, ""), api_key_env=key, **options) as agent:
+        with ExitStack() as stack:
+            if core_binding is not None:
+                from .dialog_cores import bind_worker
+                plan = bind_worker(stack, core_binding, model, plan, work, directory, options)
+            state = "pending"
+            agent = stack.enter_context(plan.assemble(
+                model, work, directory, original, resume=resume,
+                api_key=os.getenv(key, ""), api_key_env=key, **options))
+            if core_binding and "memory_settings" in plan.options:
+                if agent.modules["memory_database"].store.store_id != core_binding[1]:
+                    raise ValueError("Memory store changed")
             publish_panel()
             journal = agent.modules["journal"]
             if resume and not journal.question:
@@ -92,11 +101,11 @@ def _turn(channel, profile, work, directory, original, message, resume, cancel_e
     channel.close()
 
 
-def run_agent(profile, work, directory, original, message, resume, *, closing, cancel_event, control):
+def run_agent(profile, work, directory, original, message, resume, *, closing, cancel_event, control, core_binding=None):
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
     with reader, writer:
-        child = ctx.Process(target=_worker, args=(writer, profile, work, directory, original, message, resume, cancel_event, control.signals, control.run))
+        child = ctx.Process(target=_worker, args=(writer, profile, work, directory, original, message, resume, cancel_event, control.signals, control.run, core_binding))
         child.start()
         writer.close()
         try:
@@ -159,6 +168,7 @@ class _RunControl:
 class Dialogs:
     def __init__(self, launcher, runner=run_agent):
         self.launcher = launcher
+        self.sleep = None
         self.store = DialogStore(launcher.data_dir / "dialogs")
         self._task_panel_store = TaskPanelStore(launcher.data_dir / "task_panel")
         self.closing = threading.Event()
@@ -179,19 +189,32 @@ class Dialogs:
         with self.lock:
             self.closed = True
             self.closing.set()
+            if self.sleep:
+                if self.sleep.auto:
+                    self.sleep.auto.close()
+                self.sleep.interrupt()
             for event in self._cancel_events.values():
                 event.set()
+        if self.sleep and self.sleep.auto:
+            self.sleep.auto.join()
         self.pool.shutdown(wait=True)
         self.store.close()
 
-    def _settings(self, data):
+    def _settings(self, data, *, create=False):
         values = self.launcher.validate(data, require_task=False)
         values.pop("task")
         work = Path(values["workdir"])
         root = self.launcher.data_dir
         if not work.is_dir() or root.is_relative_to(work) or work.is_relative_to(root):
             raise ValueError("Invalid working directory")
-        values["digest"] = hashlib.sha256(Path(values["config"]).read_bytes()).hexdigest()
+        profile = Path(values["config"]).read_bytes()
+        values["digest"] = hashlib.sha256(profile).hexdigest()
+        cores = getattr(self.launcher, "dialog_cores", None)
+        if (create and cores is not None) or "core_store_id" in data:
+            if cores is None or (not create and data["core_store_id"] != cores.store_id):
+                raise ValueError("Original memory store unavailable")
+            cores.validate_profile(json.loads(profile), values, self.launcher.sessions)
+            values["core_store_id"] = cores.store_id
         return values
 
     def _status(self, row):
@@ -242,6 +265,8 @@ class Dialogs:
             self.active.pop(key, None)
             self._active_run.pop(key, None)
             self._cancel_events.pop(run_id, None)
+            if self.sleep:
+                self.sleep.activity()
             return {"state": "cancelled"}
         if current in ("running", "pausing", "paused"):
             if expected != current:
@@ -352,8 +377,14 @@ class Dialogs:
                 rows = self.store.list_dialogs(archived=data.get("archived", False))
                 return {"items": [self._status(r) for r in rows]}
             if op == "create" and keys == {"title","config","modules","task","workdir","request_id"}:
-                row = self.store.create(data["title"], self._settings(data), data["request_id"], draft=data["task"])
+                row = self.store.create(data["title"], self._settings(data, create=True), data["request_id"], draft=data["task"])
                 return {"id": row["id"]}
+            if op == "sleep" and self.sleep:
+                return self.sleep.query(self.store.get(data.get("id")), data)
+            if op in ("cores", "save_core", "notes"):
+                if self.launcher.dialog_cores is None:
+                    raise ValueError("Dialog cores disabled")
+                return self.launcher.dialog_cores.query(self.store.get(data.get("id")), data)
             if op in ("pause", "resume"):
                 return self._change_pause(data)
             if op == "live":
@@ -367,14 +398,27 @@ class Dialogs:
                 row = self.store.rename(key, data["title"], data["expected"])
                 return {"id": key, "meta_version": row["meta_version"]}
             if op == "archive" and keys == {"id", "archived", "expected"}:
+                if self.sleep and self.sleep.active and self.sleep.active[0] == key:
+                    raise Conflict("Stop sleep before archiving")
                 row = self.store.set_archived(key, data["archived"], data["expected"])
+                if row["archived"] and self.sleep and self.sleep.auto:
+                    self.sleep.auto.discard(key)
                 return {"id": key, "meta_version": row["meta_version"]}
             if op == "get" and keys == {"id"}:
                 row = self._status(self.store.get(key))
                 row["settings"].pop("digest")
+                if "core_store_id" in row["settings"]:
+                    bound = row["settings"].pop("core_store_id")
+                    cores = getattr(self.launcher, "dialog_cores", None)
+                    available = cores is not None and cores.store_id == bound
+                    row["core_access"] = "enabled" if available else "unavailable"
+                    if available and self.sleep and not row["archived"]:
+                        row["sleep_access"] = "enabled"
+                    row["notes_access"] = "enabled" if available and cores.notes_enabled else "unavailable"
                 ctrl = self._controls.get(row["run_id"])
                 row["epoch"] = ctrl.epoch if ctrl else 0
-                row["can_send"] = not row["archived"] and row["state"] in ("idle", "done", "question", "cancelled", "stopped")
+                row["can_send"] = (row.get("core_access") != "unavailable" and not row["archived"]
+                                   and row["state"] in ("idle", "done", "question", "cancelled", "stopped"))
                 return row
             if op == "draft" and keys == {"id","expected","text"}:
                 return {"draft_version": self.store.save_draft(key, data["text"], data["expected"])}
@@ -384,6 +428,8 @@ class Dialogs:
                     raise ValueError("Profile changed")
                 run, started = self.store.begin(key, data["request_id"], data["expected"])
                 if started:
+                    if self.sleep:
+                        self.sleep.interrupt()
                     self.active[key] = "queued"
                     self._active_run[key] = run
                     self.pool.submit(self._execute, key, run, settings)
@@ -398,6 +444,8 @@ class Dialogs:
                 self.store.finish(key, run, "", "error")
                 self.active.pop(key, None)
                 self._active_run.pop(key, None)
+                if self.sleep:
+                    self.sleep.activity()
                 return
             try:
                 cancel_event = (multiprocessing.get_context("spawn").Event()
@@ -407,6 +455,8 @@ class Dialogs:
                 self.store.finish(key, run, "", "error")
                 self.active.pop(key, None)
                 self._active_run.pop(key, None)
+                if self.sleep:
+                    self.sleep.activity()
                 return
             self.active[key] = "running"
             self._cancel_events[run] = cancel_event
@@ -426,6 +476,8 @@ class Dialogs:
                 params = inspect.signature(self.runner).parameters
                 if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
                     options = {k: v for k, v in options.items() if k in params}
+            if "core_store_id" in settings:
+                options["core_binding"] = (self.launcher.dialog_cores.directory, settings["core_store_id"], key)
             state, text = self.runner(profile, Path(settings["workdir"]),
                                       self.launcher.sessions / session, original, message,
                                       run != session, **options)
@@ -441,9 +493,15 @@ class Dialogs:
                 self.store.finish(key, run, text, state)
             except Exception:
                 logging.error("Dialog result could not be saved")
+            else:
+                if (state == "done" and self.sleep and self.sleep.auto and
+                        settings.get("core_store_id") == self.sleep.store.store_id):
+                    self.sleep.auto.enqueue(key)
             finally:
                 if self._active_run.get(key) == run:
                     self.active.pop(key, None)
                     self._active_run.pop(key, None)
                 self._cancel_events.pop(run, None)
                 self._controls.pop(run, None)
+                if self.sleep:
+                    self.sleep.activity()

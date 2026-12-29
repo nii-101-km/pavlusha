@@ -56,7 +56,7 @@ class MemoryAccessTests(unittest.TestCase):
 
     # --- constructor / shape ---
     def test_constructor_rejects_bad_individual_scope(self):
-        for bad in ("", "   ", "global", " global ", None, 123, b"chat:x"):
+        for bad in ("", "   ", "global", " global ", "meta", " META ", None, 123, b"chat:x"):
             with self.subTest(bad=bad), self.assertRaises((TypeError, ValueError)):
                 Memory(self.store, bad)
         with self.assertRaises(TypeError):

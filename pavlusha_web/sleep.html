@@ -1,0 +1,138 @@
+<style>
+#dlg-chat header:has(#dlg-sleep:not([hidden])){flex-wrap:wrap}
+#dlg-chat header:has(#dlg-sleep:not([hidden])) div{min-width:min(150px,50%)}
+#sleep-panel{width:min(500px,94vw);max-height:90dvh;padding:22px;border:1px solid var(--border);border-radius:18px;color:var(--ink)}
+#sleep-panel::backdrop{background:#102e2973}
+#sleep-panel header,#sleep-actions,#sleep-events li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0}
+#sleep-title{margin:0;overflow-wrap:anywhere}
+#sleep-panel small,#sleep-panel p,#sleep-events time{color:var(--muted);font-size:13px}
+#sleep-panel p{line-height:1.55}
+#sleep-actions{flex-wrap:wrap;background:var(--bg);border-radius:12px;padding:12px}
+#sleep-auto:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:16px}
+#sleep-auto div{flex:1;min-width:145px}
+#sleep-auto small{display:block;margin-top:4px;line-height:1.45}
+#sleep-events{margin:0;padding:0;max-height:26dvh;overflow:auto}
+#sleep-events li{padding:9px 0;border-top:1px solid var(--border);font-size:14px}
+#sleep-events time{white-space:nowrap}
+</style>
+<dialog id="sleep-panel" aria-labelledby="sleep-title">
+  <header><div><small id="sleep-label"></small><h2 id="sleep-title"></h2></div>
+    <button id="sleep-close" autofocus>×</button></header>
+  <p id="sleep-info"></p>
+  <div id="sleep-actions"><strong id="sleep-status" role="status"></strong>
+    <button id="sleep-action" class="primary" disabled></button></div>
+  <section id="sleep-auto" hidden>
+    <div><strong id="sleep-auto-title"></strong><small id="sleep-auto-info"></small></div>
+    <button id="sleep-toggle" disabled></button>
+  </section>
+  <h3 id="sleep-log"></h3><ol id="sleep-events"></ol>
+</dialog>
+<script>
+(() => {
+  const panel=$('sleep-panel'), open=$('dlg-sleep'), action=$('sleep-action')
+  const events=$('sleep-events'), status=$('sleep-status')
+  const ru=$('dialogs').lang==='ru', t=(a,b)=>ru?a:b
+  panel.lang=ru?'ru':'en'
+  open.textContent=t('Сон','Sleep')
+  $('sleep-label').textContent=t('Сон Павлуши','Pavlusha sleep')
+  $('sleep-close').setAttribute('aria-label',t('Закрыть','Close'))
+  $('sleep-close').onclick=()=>panel.close()
+  $('sleep-log').textContent=t('Журнал за этот запуск','Activity since launch')
+  $('sleep-info').textContent=t(
+    'Один запуск обрабатывает часть переписки с последней отметки. Локальная модель может обновить только ядро этой беседы. Закрытие окна не прерывает обработку.',
+    'Each run processes one section of the conversation from the last checkpoint. The local model can update only this dialog’s core. Closing this window keeps the run active.')
+  const labels=new Map(Object.entries({
+    ready:t('Готов к запуску','Ready'), running:t('Обработка…','Processing…'),
+    stopping:t('Остановка…','Stopping…'), stopped:t('Остановлено','Stopped'),
+    idle:t('Новых сообщений нет','No new messages'), published:t('Ядро обновлено','Core updated'),
+    advanced:t('Обработано без правок','Processed without changes'),
+    busy:t('Идёт другая задача','Another task is active'),
+    unavailable:t('Нужна завершённая задача','Complete a task first'),
+    error:t('Обработка не удалась','Processing failed')
+  }))
+  const auto=$('sleep-auto'), toggle=$('sleep-toggle'), info=$('sleep-auto-info')
+  let autoCommand
+  function renderAuto(settings){
+    auto.hidden=!settings
+    if(!settings)return
+    const {paused,seconds,queued,active}=settings
+    $('sleep-auto-title').textContent=paused?t('Автосон на паузе','Auto sleep paused'):
+      t('Автосон включён','Auto sleep enabled')
+    const scope=t('Все беседы · После '+seconds+' с простоя','All dialogs · After '+seconds+' s idle')
+    const note=active?t('Идёт автосон этой беседы','Processing this dialog automatically'):
+      queued?t('Эта беседа в очереди','This dialog is queued'):''
+    info.textContent=note?scope+' · '+note:scope
+    autoCommand=paused?'resume_auto':'pause_auto'
+    toggle.textContent=paused?t('Возобновить','Resume'):t('На паузу','Pause')
+    toggle.disabled=false
+  }
+  toggle.onclick=()=>{if(autoCommand && !toggle.disabled)refresh(autoCommand)}
+  const label=key=>labels.get(key) || t('Нет данных','Unknown')
+  let target, seq=0, timer, command, runningId
+  function reset(){
+    seq++
+    clearTimeout(timer)
+    auto.hidden=toggle.disabled=true
+    info.textContent=''
+    autoCommand=null
+    command=null
+    action.disabled=true
+    action.textContent=status.textContent=$('sleep-title').textContent=''
+    events.replaceChildren()
+  }
+  $('dialogs').addEventListener('dialogchange',({detail:row})=>{
+    if(row?.id!==target?.id || row?.sleep_access!==target?.sleep_access || row?.archived!==target?.archived){
+      panel.close()
+      reset()
+    }
+    target=row
+    open.hidden=row?.sleep_access!=='enabled'
+  })
+  panel.onclose=()=>{if(!panel.open)reset()}
+  open.onclick=()=>{
+    if(open.hidden || panel.open)return
+    reset()
+    $('sleep-title').textContent=target.title
+    panel.showModal()
+    status.textContent=t('Загрузка…','Loading…')
+    refresh('status')
+  }
+  action.onclick=()=>{if(command && !action.disabled)refresh(command)}
+  async function refresh(op){
+    const token=++seq
+    clearTimeout(timer)
+    if(op!=='status')action.disabled=toggle.disabled=true
+    try{
+      const data={op:'sleep',id:target.id,action:op}
+      if(op==='run')data.request_id=crypto.randomUUID().replaceAll('-','')
+      if(op==='stop')data.request_id=runningId
+      const result=await post('/api/dialogs',data)
+      if(token!==seq || !panel.open)return
+      renderAuto(result.auto)
+      runningId=result.request_id
+      status.textContent=label(result.state)
+      events.replaceChildren()
+      for(const entry of result.events){
+        const li=document.createElement('li'), time=document.createElement('time')
+        time.textContent=new Date(entry.at_ms).toLocaleTimeString(panel.lang)
+        li.append(label(entry.state),time)
+        events.append(li)
+      }
+      if(!events.childElementCount)events.textContent=t('Запусков пока нет','No runs yet')
+      command=result.state==='running'?'stop':'run'
+      action.textContent=command==='stop'?t('Остановить','Stop'):t('Запустить','Run now')
+      if(result.more)action.textContent=t('Обработать следующую часть','Process next section')
+      action.disabled=command==='run' && !result.can_run
+      if(['running','stopping','busy'].includes(result.state) || result.auto)
+        timer=setTimeout(()=>refresh('status'),result.auto && !result.request_id?3000:1000)
+    }catch{
+      if(token!==seq || !panel.open)return
+      status.textContent=t('Проверьте состояние запуска','Check run status')
+      toggle.disabled=true
+      command='status'
+      action.textContent=t('Обновить','Refresh')
+      action.disabled=false
+    }
+  }
+})()
+</script>

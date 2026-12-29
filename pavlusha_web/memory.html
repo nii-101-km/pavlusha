@@ -14,6 +14,15 @@
 #memory pre{white-space:pre-wrap;font:inherit;line-height:1.65}
 #mem-status{margin:12px 20px;font-size:14px}
 #memory nav{justify-content:space-between;border-top:1px solid var(--border)}
+#mem-editor{width:min(640px,94vw);max-height:92dvh;border:1px solid var(--border);border-radius:16px;padding:20px;color:var(--ink)}
+#mem-editor::backdrop{background:#102e2973}
+#mem-editor form{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+#mem-editor textarea{height:36dvh;min-height:110px;resize:vertical;font:inherit;line-height:1.55}
+#mem-editor footer{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+#mem-editor label,#mem-feedback{font-size:14px}
+#mem-feedback{color:#922d21}
+#mem-archive{margin-right:auto}
+#memory article #mem-edit{color:var(--accent);font-weight:650}
 </style>
 <dialog id="memory" aria-labelledby="mem-title">
   <header><div><h2 id="mem-title"></h2><p class="subtle" id="mem-caption"></p></div>
@@ -23,10 +32,24 @@
     <select id="mem-area"></select>
     <input id="mem-query" type="search" maxlength="256">
     <button class="primary" id="mem-find"></button>
+    <button type="button" id="mem-create" hidden></button>
   </form>
   <p role="status" id="mem-status"></p>
   <article id="mem-body" tabindex="0"></article>
   <nav><button id="mem-prev" hidden></button><button id="mem-next" hidden></button></nav>
+</dialog>
+<dialog id="mem-editor" aria-labelledby="mem-edit-heading">
+  <form id="mem-edit-form" autocomplete="off">
+    <h2 id="mem-edit-heading"></h2>
+    <label for="mem-name" id="mem-name-label"></label>
+    <input id="mem-name" required autofocus>
+    <label for="mem-content" id="mem-content-label"></label>
+    <textarea id="mem-content"></textarea>
+    <div role="alert" id="mem-feedback"></div>
+    <footer><button type="button" id="mem-archive"></button>
+      <button type="button" id="mem-discard"></button>
+      <button class="primary" id="mem-save" type="submit"></button></footer>
+  </form>
 </dialog>
 <script>
 (() => {
@@ -49,7 +72,104 @@
     active:t('Активные','Active'),archive:t('Архив','Archived'),all:t('Все','All')
   })) area.add(new Option(name,value))
 
-  let generation = 0, history = []
+  let generation = 0, history = [], editable = [], target = null
+  const create=$('mem-create')
+  create.textContent=t('Новая заметка','New note')
+  let metaMode=false
+  const request = data => metaMode ? post('/api/meta',{op:'notes',request:data}) : target
+    ? post('/api/dialogs',{op:'notes',id:target.id,request:data})
+    : post('/api/memory',data)
+  const editor=$('mem-editor'), name=$('mem-name'), content=$('mem-content')
+  const feedback=$('mem-feedback'), archive=$('mem-archive'), save=$('mem-save'), cancel=$('mem-discard')
+  editor.lang=dialog.lang
+  $('mem-name-label').textContent=t('Заголовок','Title')
+  $('mem-content-label').textContent=t('Текст заметки','Note text')
+  cancel.textContent=t('Отмена','Cancel')
+  save.textContent=t('Сохранить','Save')
+  let original=null, busy=false, stale=false
+  const dirty=()=>original && (name.value!==original.name || content.value!==original.content)
+  function controls(){
+    name.readOnly=content.readOnly=cancel.disabled=busy
+    save.disabled=busy || stale || !dirty() || !name.value.trim()
+    archive.disabled=busy || stale || !!dirty()
+  }
+  name.oninput=content.oninput=controls
+  function dismiss(){
+    if(!busy && (!dirty() || confirm(t('Отменить изменения?','Discard your changes?')))) editor.close()
+  }
+  cancel.onclick=dismiss
+  editor.oncancel=e=>{e.preventDefault();dismiss()}
+  editor.onclose=()=>{
+    if(editor.open) return
+    original=null
+    name.value=content.value=feedback.textContent=''
+  }
+  create.onclick=()=>{
+    if(!metaMode || create.hidden || !editable.includes(scope.value) || editor.open)return
+    name.value=content.value=feedback.textContent=''
+    original={ref:{scope:scope.value,request_id:crypto.randomUUID().replaceAll('-','')},
+              note:{title:'',content:''},name:'',content:'',creating:true}
+    $('mem-edit-heading').textContent=create.textContent
+    busy=stale=false
+    archive.hidden=true
+    controls()
+    editor.showModal()
+  }
+  async function edit(data,button){
+    const seq=generation
+    const ref={scope:data.scope,id:data.id,expected:data.version}
+    button.disabled=true
+    try{
+      const note=await request({op:'edit',...ref})
+      if(seq!==generation || !dialog.open) return
+      archive.hidden=false
+      name.value=note.title
+      content.value=note.content
+      original={ref,note,name:name.value,content:content.value}
+      busy=stale=false
+      feedback.textContent=''
+      $('mem-edit-heading').textContent=t('Заметка · v','Note · v')+note.version
+      archive.textContent=note.archived?t('Из архива','Unarchive'):t('В архив','Archive')
+      controls()
+      editor.showModal()
+    }catch(error){
+      if(seq===generation) status.textContent=error.status===409?t('Заметка изменилась. Обновите список.','Note changed. Refresh the list.'):
+        t('Редактор недоступен. Максимум 64 000 символов.','Editor unavailable. Limit 64,000 characters.')
+    }finally{button.disabled=false}
+  }
+  async function commit(archiving){
+    if(!original || busy || stale || (archiving?archive:save).disabled) return
+    const seq=generation
+    const {ref,note,creating}=original
+    const changes=archiving?{op:'archive',archived:!note.archived}:
+      {op:creating?'create':'update',title:name.value===original.name?note.title:name.value,
+       content:content.value===original.content?note.content:content.value}
+    if(!archiving && ([...changes.title].length>256 || [...changes.content].length>64000)){
+      feedback.textContent=t('До 256 символов в заголовке и 64 000 в тексте.','Limit 256 characters for the title and 64,000 for the text.')
+      return
+    }
+    busy=true
+    controls()
+    try{
+      const result=await request({...ref,...changes})
+      if(seq!==generation || !dialog.open) return
+      editor.close()
+      if(archiving) start()
+      else {
+        const list=history.findLastIndex(page=>page.op==='list')
+        history=history.slice(0,list+1)
+        openPage({op:'read',scope:ref.scope,id:creating?result.id:ref.id,version:result.version,offset:0})
+      }
+    }catch(error){
+      if(seq!==generation || !dialog.open) return
+      stale=true
+      feedback.textContent=error.status===409?
+        t('Запись уже изменена. Скопируйте свой текст и обновите список.','Note changed elsewhere. Copy your draft and refresh the list.'):
+        t('Сохранение не подтверждено. Скопируйте текст и проверьте запись.','Save unconfirmed. Copy your draft and check the note.')
+    }finally{if(seq===generation){busy=false;controls()}}
+  }
+  $('mem-edit-form').onsubmit=e=>{e.preventDefault();commit(false)}
+  archive.onclick=()=>commit(true)
   function clear(){
     body.replaceChildren()
     body.scrollTop = 0
@@ -57,14 +177,31 @@
     prev.onclick = next.onclick = null
     status.textContent = ''
   }
-  dialog.onclose = () => {
+  function resetView(){
     generation++
+    target=null
+    metaMode=false
+    create.hidden=true
+    if(editor.open) editor.close()
+    original=null
+    busy=stale=false
+    name.value=content.value=feedback.textContent=''
+    $('mem-caption').textContent=''
+    $('mem-title').textContent=$('open-memory').textContent
     history = []
     clear()
+    editable = []
     filter.reset()
     filter.hidden = true
     scope.replaceChildren()
   }
+  dialog.onclose=()=>{if(!dialog.open)resetView()}
+  document.addEventListener('dialogchange',({detail:row})=>{
+    if(target && (row?.id!==target.id || row.notes_access!=='enabled' || row.archived!==target.archived)){
+      resetView()
+      dialog.close()
+    }
+  })
   function add(tag,text,action){
     const el = document.createElement(tag)
     el.textContent = text
@@ -78,13 +215,25 @@
   }
   function start(){
     history = []
+    $('mem-caption').textContent=editable.includes(scope.value)?t('Можно редактировать заметки','Editing enabled'):t('Только чтение','Read only')
     const text = query.value.trim()
     openPage({op:'list',scope:scope.value,area:area.value,query:text,parent_id:null,offset:0})
   }
   filter.onsubmit = e => {e.preventDefault(); start()}
   scope.onchange = () => {query.value = ''; start()}
   area.onchange = start
-  $('open-memory').onclick = () => {
+  $('open-memory').onclick=()=>openMemory(null)
+  document.addEventListener('openmetanotes',()=>openMemory(null,true))
+  document.addEventListener('opendialognotes',({detail:row})=>{
+    if(row?.notes_access==='enabled' && row.core_access==='enabled') openMemory(row)
+  })
+  function openMemory(row,meta=false){
+    if(dialog.open) return
+    resetView()
+    target=row
+    metaMode=meta
+    if(metaMode)$('mem-title').textContent=t('Заметки Метапавлуши','MetaPavlusha notes')
+    if(row) $('mem-title').textContent=t('Заметки · ','Notes · ')+row.title
     dialog.showModal()
     show({op:'scopes'})
   }
@@ -98,14 +247,16 @@
       prev.onclick = () => {history.pop(); show(history.at(-1))}
     }
     try{
-      const response = await post('/api/memory',data)
+      const response = await request(data)
       if(id !== generation || !dialog.open) return
       if(data.op === 'scopes'){
         if(!response.scopes.length) throw Error()
+        editable = response.editable || []
         for(const key of response.scopes){
-          const label = key === 'global' ? t('Общая','Global') : t('Индивидуальная','Individual')
+          const label = metaMode ? t('Метапавлуша','MetaPavlusha') : target ? t('Эта беседа','This dialog') : key === 'global' ? t('Общая','Global') : t('Индивидуальная','Individual')
           scope.add(new Option(label,key))
         }
+        create.hidden=!(metaMode && editable.includes(scope.value))
         filter.hidden = false
         query.focus()
         start()
@@ -127,19 +278,42 @@
           meta.textContent = 'v'+item.version+(item.archived?t(' · Архив',' · Archived'):'')
           button.append(meta)
         }
+      } else if(data.op === 'versions'){
+        status.textContent = t('История изменений','Version history')
+        add('h2',response.title)
+        for(const item of response.items){
+          const label = 'v'+item.version+' · '+new Date(item.updated_ms).toLocaleString()
+          if(item.version===data.expected){
+            add('p',label+t(' · Текущая',' · Current'))
+          }else if(!item.deleted){
+            add('button',label,()=>openPage({
+              op:'revision',scope:data.scope,id:data.id,expected:data.expected,version:item.version,offset:0
+            }))
+          }
+        }
       } else {
-        status.textContent = 'v'+response.version+' · '+new Date(response.updated_ms).toLocaleString()
+        status.textContent = (data.op==='revision'?t('Предыдущая версия · ','Earlier version · '):'')+'v'+response.version+' · '+new Date(response.updated_ms).toLocaleString()
         add('h2',response.title)
         add('pre',response.content)
         if(response.sources.length) add('small',t('Источники — ','Sources — ')+response.sources.join(', '))
-        add('button',t('Вложенные записи →','Child notes →'),()=>openPage({
+        if(data.op==='read' && editable.includes(data.scope)){
+          add('button',t('История изменений','Version history'),()=>openPage({
+            op:'versions',scope:data.scope,id:data.id,expected:data.version,offset:0
+          }))
+        }
+        if(data.op==='read' && editable.includes(data.scope)){
+          const button=add('button',t('Редактировать','Edit'),()=>edit(data,button))
+          button.id='mem-edit'
+        }
+        if(data.op==='read') add('button',t('Вложенные записи →','Child notes →'),()=>openPage({
           op:'list',scope:data.scope,area:'all',query:'',parent_id:data.id,offset:0
         }))
       }
       if(response.more){
         next.hidden = false
-        next.textContent = data.op === 'list' ? t('Дальше →','Next →') : t('Читать дальше →','Continue reading →')
-        next.onclick = () => openPage({...data,offset:data.offset+(data.op==='list'?20:8000)})
+        const listing = ['list','versions'].includes(data.op)
+        next.textContent = listing ? t('Дальше →','Next →') : t('Читать дальше →','Continue reading →')
+        next.onclick = () => openPage({...data,offset:data.offset+(listing?20:8000)})
       }
     } catch {
       if(id !== generation || !dialog.open) return

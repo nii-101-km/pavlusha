@@ -77,3 +77,27 @@ class WebMemoryTests(unittest.TestCase):
         self.assertEqual(post(query)[1]["items"][0]["title"], "Visible")
         self.assertEqual(post(dict(query, scope="global"))[0], 400)
         self.assertEqual(post(dict(query, path="private"))[0], 400)
+
+        from concurrent.futures import ThreadPoolExecutor
+        update = dict(op="update", id=self.note["id"], scope="individual",
+                      expected=1, title="New", content="Updated")
+        self.assertEqual(post(update)[0], 400)
+        with closing(MemoryStore(self.root, existing_only=True)) as writer:
+            app.memory_view = MemoryView({"individual": writer.scope("project-a")}, allow_edit=True)
+            self.assertEqual(post(update, token="")[0], 403)
+            self.assertEqual(post(update, Origin="https://invalid.example")[0], 403)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(post, [update, dict(update, content="Other")]))
+            self.assertEqual(sorted(code for code, _ in results), [200, 409])
+            self.assertEqual(self.scope.read(self.note["id"])["version"], 2)
+            self.assertEqual(writer.scope("global").read(self.note["id"])["content"], "Third")
+            self.assertEqual(writer.scope("project-b").read(self.note["id"])["content"], "Second")
+
+    def test_reserved_scope_and_existing_database(self):
+        for alias in ("meta", " META ", "global"):
+            with self.assertRaises(ValueError):
+                MemoryView({"individual": self.store.scope(alias)}, allow_edit=True)
+        missing = self.root / "missing"
+        with self.assertRaises(ValueError):
+            MemoryStore(missing, existing_only=True)
+        self.assertFalse(missing.exists())

@@ -1,0 +1,193 @@
+<style>
+#launcher header{flex-wrap:wrap;gap:8px}
+#meta{width:min(780px,96vw);height:min(780px,94dvh);border:1px solid var(--border);border-radius:18px;padding:0;color:var(--ink)}
+#meta::backdrop{background:#102e2973}
+#meta[open]{display:flex;flex-direction:column}
+#meta header,#meta nav,#meta footer{display:flex;gap:10px;align-items:center;padding:14px 20px}
+#meta header,#meta nav{flex-wrap:wrap}
+#meta header{border-bottom:1px solid var(--border)}
+#meta h2{margin:0}
+#meta small,#meta-status{font-size:13px;color:var(--muted)}
+#meta select{flex:1;min-width:0}
+#meta-feed{overflow:auto;flex:1;padding:20px;overscroll-behavior:contain}
+#meta-feed article{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin:0 0 18px}
+#meta-feed b{display:block;color:var(--accent);margin-bottom:5px;font-size:13px}
+#meta-feed article.user{padding:12px 16px;background:#edf5f0;border-radius:14px}
+#meta-form{border-top:1px solid var(--border);padding:14px 20px}
+#meta-form textarea{min-height:72px;height:90px;max-height:24dvh}
+#meta footer{padding:10px 0 0;justify-content:space-between}
+#meta-status{overflow-wrap:anywhere;margin:0}
+#meta-feed p{max-width:440px;margin:6vh auto;text-align:center;line-height:1.6;color:var(--muted)}
+#meta details{padding:0 20px;font-size:14px;max-height:34dvh;overflow:auto}
+#meta summary{color:var(--accent);font-weight:600;cursor:pointer}
+#meta-cores pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:var(--bg);border-radius:8px;padding:12px}
+@media(max-width:480px){#meta nav{padding:8px 12px}#meta-form{padding:10px 12px}}
+</style>
+<dialog id="meta" aria-labelledby="meta-heading">
+  <header><div><h2 id="meta-heading"></h2><small id="meta-info"></small></div>
+    <button id="meta-settings" aria-haspopup="dialog" hidden></button>
+    <button id="meta-close" autofocus>×</button></header>
+  <nav><button id="meta-notes" aria-haspopup="dialog" hidden></button><select id="meta-list"></select><button id="meta-new"></button></nav>
+  <details id="meta-memory" hidden><summary id="meta-summary"></summary><div id="meta-cores"></div></details>
+  <div id="meta-feed" tabindex="0"></div>
+  <form id="meta-form">
+    <textarea id="meta-text" maxlength="32000" required></textarea>
+    <footer><p id="meta-status" role="status"></p><button id="meta-send" class="primary"></button></footer>
+  </form>
+</dialog>
+<script>
+(() => {
+  const box=$('meta'), list=$('meta-list'), feed=$('meta-feed'), input=$('meta-text')
+  const send=$('meta-send'), add=$('meta-new'), status=$('meta-status')
+  const ru=navigator.language.startsWith('ru'), t=(a,b)=>ru?a:b
+  box.lang=ru?'ru':'en'
+  const title=t('Метапавлуша','MetaPavlusha')
+  $('meta-heading').textContent=$('dlg-meta').textContent=title
+  $('meta-settings').textContent=t('Настройки','Settings')
+  $('meta-notes').textContent=t('Заметки','Notes')
+  $('meta-notes').onclick=()=>document.dispatchEvent(new Event('openmetanotes'))
+  $('meta-close').setAttribute('aria-label',t('Закрыть','Close'))
+  list.setAttribute('aria-label',t('Беседы с Метапавлушей','Meta conversations'))
+  add.textContent=t('Новая беседа','New chat')
+  send.textContent=t('Отправить','Send')
+  input.placeholder=t('Напишите Метапавлуше…','Message MetaPavlusha…')
+  input.setAttribute('aria-label',input.placeholder)
+  const api=data=>post('/api/meta',data), drafts=new Map()
+  const memory=$('meta-memory'), cores=$('meta-cores')
+  $('meta-summary').textContent=t('Ядра памяти','Memory cores')
+  let readId=0
+  memory.ontoggle=async()=>{
+    const seq=++readId
+    cores.replaceChildren()
+    if(!memory.open) return
+    cores.textContent=t('Загрузка…','Loading…')
+    try{
+      const data=await api({op:'cores'})
+      if(!box.open || !memory.open || seq!==readId) return
+      cores.replaceChildren()
+      const note=document.createElement('p')
+      note.textContent=t('Последние версии в базе. Беседа может использовать более ранние версии.',
+        'Latest stored versions. A conversation may still use earlier versions.')
+      cores.append(note)
+      for(const key of ['global','meta']){
+        const core=data[key], label=document.createElement('strong'), text=document.createElement('pre')
+        label.textContent=(key==='global'?t('Общее','Global'):title)+' · v'+core.version
+        text.textContent=(core.content||t('Пока пусто','Empty'))+(core.truncated?t('… (частично)','… (truncated)'):'')
+        cores.append(label,text)
+      }
+    }catch{if(seq===readId) cores.textContent=t('Ядра недоступны','Cores unavailable')}
+  }
+  let epoch=0, timer, current=null, busy=false, enabled=false
+  function controls(){
+    memory.hidden=$('meta-settings').hidden=$('meta-notes').hidden=!enabled
+    $('meta-settings').disabled=busy || current?.state==='running'
+    $('meta-info').textContent=current?.agent_write
+      ?t('Может создавать и менять свои заметки','Can create and edit its own notes')
+      :current?t('Заметки только для чтения','Read-only notes'):t('Общее и собственное ядра','Global and Meta cores')
+    list.disabled=busy || !enabled || !list.options.length
+    add.disabled=busy || !enabled
+    input.disabled=busy || !current || current.revoked || current.state==='pending'
+    send.disabled=input.disabled || current.state==='running' || !input.value.trim()
+  }
+  input.oninput=()=>{if(current) drafts.set(current.id,input.value);controls()}
+  function hint(text){
+    const p=document.createElement('p')
+    p.textContent=text
+    feed.replaceChildren(p)
+  }
+  function display(row){
+    const changed=current?.id!==row.id || current?.state!==row.state || current?.version!==row.version
+    current=row
+    if(!changed) return
+    input.value=drafts.get(row.id)||''
+    feed.replaceChildren()
+    if(!row.messages.length) hint(t('Спросите, что я помню о нашей работе. Я вижу свои заметки, но не читаю другие диалоги.',
+      'Ask what I remember about our work. I can read my notes and cannot browse other chats.'))
+    for(const m of row.messages){
+      const entry=document.createElement('article'), author=document.createElement('b')
+      entry.className=m.role
+      author.textContent=m.role==='user'?t('Вы','You'):title
+      entry.append(author,document.createTextNode(m.text))
+      feed.append(entry)
+    }
+    feed.scrollTop=feed.scrollHeight
+  }
+  async function load(id,refresh=true){
+    clearTimeout(timer)
+    const seq=++epoch
+    if(refresh){busy=true;controls()}
+    try{
+      if(refresh){
+        const {items}=await api({op:'list'})
+        if(seq!==epoch) return
+        enabled=true
+        list.replaceChildren()
+        for(const row of items) list.add(new Option(row.title,row.id))
+        id=id||items[0]?.id
+        if(!id){
+          hint(t('Создайте беседу, чтобы начать общение.','Create a chat to start talking.'))
+          status.textContent=''
+          return
+        }
+        list.value=id
+      }
+      const row=await api({op:'get',id})
+      if(seq!==epoch || row.id!==id) return
+      display(row)
+      if(row.state==='running'){
+        status.textContent=t('Ожидаем ответ…','Waiting for reply…')
+        timer=setTimeout(()=>load(id,false),1000)
+      }else{
+        status.textContent=row.revoked?t('Право записи отозвано. История доступна для чтения. Создайте новую беседу.',
+          'Write access was revoked. History is read-only. Start a new chat.'):row.state==='pending'?t('Ход прерван. Начните новую беседу.','Turn interrupted. Start a new chat.'):''
+        if(!refresh) return load(id)
+      }
+    }catch(error){
+      if(seq!==epoch) return
+      enabled=false
+      current=null
+      input.value=''
+      status.textContent=''
+      hint(error.status===403?t('Для чата запустите лаунчер с --meta-model и --memory-dir.','Start the launcher with --meta-model and --memory-dir to enable chat.'):
+        t('Не удалось загрузить беседу. Откройте окно снова.','Could not load chat. Reopen this window.'))
+    }finally{if(seq===epoch){busy=false;controls()}}
+  }
+  async function submit(create){
+    if(busy || (create?add:send).disabled) return
+    clearTimeout(timer)
+    const seq=++epoch
+    const text=input.value
+    busy=true
+    controls()
+    try{
+      const data=create?{op:'new'}:{op:'send',id:current.id,expected:current.version,text}
+      const {id}=await api({...data,request_id:crypto.randomUUID().replaceAll('-','')})
+      if(!create && drafts.get(id)===text) drafts.delete(id)
+      if(seq===epoch) await load(id)
+    }catch(error){
+      if(seq!==epoch) return
+      await load(current?.id)
+      if(box.open) status.textContent=error.status===409?t('Чат занят или изменился. Проверьте историю.','Chat busy or changed. Check the history.'):
+        t('Запрос не подтверждён. Проверьте историю.','Request unconfirmed. Check the history.')
+    }
+  }
+  $('meta-form').onsubmit=e=>{e.preventDefault();submit(false)}
+  add.onclick=()=>submit(true)
+  list.onchange=()=>load(list.value)
+  $('meta-close').onclick=()=>box.close()
+  box.onclose=()=>{
+    if(box.open) return
+    epoch++
+    readId++
+    memory.open=false
+    cores.replaceChildren()
+    clearTimeout(timer)
+    enabled=false
+    current=null
+    input.value=status.textContent=''
+    list.replaceChildren()
+    feed.replaceChildren()
+  }
+  $('open-meta').onclick=$('dlg-meta').onclick=()=>{box.showModal();load()}
+})()
+</script>

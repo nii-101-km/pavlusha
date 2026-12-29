@@ -68,6 +68,7 @@
   <div class="brand"><span class="dot">✳</span>Pavlusha</div>
   <button class="primary" id="dlg-new"></button>
   <button id="dlg-refresh"></button>
+  <button id="dlg-meta" aria-haspopup="dialog">Meta</button>
   <div id="dlg-views"><button id="dlg-inbox"></button><button id="dlg-archives"></button></div>
   <nav id="dlg-list"></nav>
  </aside>
@@ -78,6 +79,8 @@
    <button id="dlg-manage" aria-haspopup="dialog" hidden>•••</button>
    <button id="dlg-tools" aria-haspopup="dialog" disabled></button>
    <button id="dlg-task" aria-controls="task-panel" aria-expanded="false" disabled></button>
+   <button id="dlg-core" aria-haspopup="dialog" hidden></button>
+   <button id="dlg-sleep" aria-haspopup="dialog" hidden></button>
    <button id="dlg-memory"></button><button id="dlg-home"></button>
   </header>
   <div id="dlg-feed" tabindex="0"></div>
@@ -131,7 +134,17 @@
   ui('new').textContent = t('＋ Новый диалог','＋ New dialog')
   ui('refresh').textContent = t('Обновить','Refresh')
   ui('memory').textContent = $('open-memory').textContent
-  ui('memory').onclick = () => $('open-memory').click()
+  root.addEventListener('dialogchange', ({detail:row})=>{
+    ui('memory').textContent = row?.core_access ? t('Заметки','Notes') : $('open-memory').textContent
+    ui('memory').disabled = !!row?.core_access && row.notes_access!=='enabled'
+    ui('memory').title = ui('memory').disabled
+      ? t('Заметки беседы недоступны. Проверьте права запуска.','Dialog notes unavailable. Check launcher permissions.') : ''
+  })
+  ui('memory').onclick = () => {
+    if(!current?.core_access) return $('open-memory').click()
+    if(current.notes_access==='enabled')
+      document.dispatchEvent(new CustomEvent('opendialognotes',{detail:current}))
+  }
   ui('home').textContent = t('Запуск','Launcher')
   send.textContent = t('Отправить','Send')
   input.placeholder = t('Напишите Павлуше…','Message Pavlusha…')
@@ -391,7 +404,7 @@
   }
   function display(dialog,items){
     current = dialog
-    root.dispatchEvent(new CustomEvent("dialogchange",{detail:dialog}))
+    root.dispatchEvent(new CustomEvent("dialogchange",{detail:dialog, bubbles:true}))
     ui('inbox').setAttribute('aria-pressed',String(!archived))
     ui('archives').setAttribute('aria-pressed',String(archived))
     lastSeq=-1
@@ -437,7 +450,9 @@
     if(dialog) sessionStorage.setItem(archived?'pavlusha.archive':'pavlusha.dialog',dialog.id)
     input.value = dialog?.draft || ''
     notice(dialog && !active(dialog.state) ? states[dialog.state] : '')
-    input.placeholder = dialog?.state==='done'
+    input.placeholder = dialog?.state==='done' && dialog.core_access==='enabled'
+      ? t('Новая задача с памятью беседы…','New task with dialog memory…')
+      : dialog?.state==='done'
       ? t('Новая задача без переноса контекста…','New task without prior context…')
       : dialog?.state==='question' ? t('Ответьте Павлуше…','Reply to Pavlusha…') : input.getAttribute('aria-label')
     schedule()
@@ -518,7 +533,7 @@
   ui('menu').onclick = () => root.classList.add('library')
   ui('home').onclick = ui('new').onclick = () => navigate(()=>{
     root.hidden=true
-    root.dispatchEvent(new CustomEvent("dialogchange",{detail:null}))
+    root.dispatchEvent(new CustomEvent("dialogchange",{detail:null,bubbles:true}))
     watch()
     $('launcher').hidden=false
     $('task').focus()

@@ -21,6 +21,7 @@ from .modules.memory import Memory
 from .modules.meta_core import MetaCore
 from .modules.meta_lookup import MetaLookup
 from .modules.meta_notes import MetaNotes
+from .modules.meta_prefix import MetaPrefix
 from .modules.office import Office
 from .modules.orchestration import Orchestration
 from .modules.processes import Processes
@@ -106,6 +107,7 @@ def assemble(
     collaboration=None,
     tool_allowlist=None,
     memory_config=None,
+    dialog_prefix=None,
 ):
     work = Path(workdir).resolve(strict=True)
     directory = Path(session_dir).resolve()
@@ -253,10 +255,14 @@ def assemble(
         )
         for extension in extra:
             (features if isinstance(extension, ToolModule) else services).append(extension)
+    if dialog_prefix is not None:
+        services.append(dialog_prefix)
     visual = any("observations" in module.requires for module in (*services, *features))
     if visual:
         services.append(Observations(directory))
     journal = Journal(directory, work, task, resume=resume, project=project, visual=visual)
+    if dialog_prefix is not None:
+        journal.identity["dialog_prefix"] = dialog_prefix.session_identity()
     if dexter_port is not None:
         journal.identity["dexter_port"] = dexter_port
     for feature in features:
@@ -280,6 +286,12 @@ def assemble(
                 journal.requires = (*journal.requires, MemoryDatabase.name)
             else:
                 journal.identity["memory"] = feature.session_identity(work)
+    for service in services:
+        if isinstance(service, MetaPrefix):
+            identity = service.session_identity()
+            if journal.identity.get("meta_notes", {}).get("store_id") != identity["store_id"]:
+                raise ValueError("Meta prefix requires the same memory store as the note editor")
+            journal.identity["meta_prefix"] = identity
     if "meta_notes" in journal.identity and "meta_core" in journal.identity:
         notes_id, core_id = journal.identity["meta_notes"], journal.identity["meta_core"]
         if notes_id.get("store_id") != core_id.get("store_id") or notes_id.get("scope") != core_id.get("scope"):

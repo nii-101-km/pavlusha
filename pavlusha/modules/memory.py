@@ -46,8 +46,8 @@ class Memory(ToolModule):
             raise TypeError("Memory requires an already-open MemoryStore")
         if type(individual_scope) is not str or not individual_scope.strip():
             raise ValueError("Memory requires a non-empty individual scope name")
-        if individual_scope.strip() == "global":
-            raise ValueError("Individual memory scope must not be global")
+        if individual_scope.strip().casefold() in {"global", "meta"}:
+            raise ValueError("Individual memory scope must not be global or meta")
         self.config = store if self.managed else None
         self._individual_scope = individual_scope
         self.include_cores = include_cores

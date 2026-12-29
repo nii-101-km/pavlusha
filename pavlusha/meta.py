@@ -7,7 +7,9 @@ the global builder binds one :class:`GlobalNoteEditor` to the literal
 ``global`` scope. Both bind the meta tool modules to that single
 editor instance, then delegate assembly to the existing
 :func:`assemble` with every other capability disabled. No server is
-managed and no generic kwargs are accepted.
+managed and no generic kwargs are accepted. With include_meta_cores=True,
+the global and meta cores are pinned for the current context epoch,
+independently of the target of the editing tools.
 """
 
 from pavcore.types import AgentError
@@ -16,6 +18,7 @@ from .assembly import assemble
 from .modules.meta_lookup import MetaLookup
 from .modules.meta_core import MetaCore
 from .modules.meta_notes import MetaNotes
+from .modules.meta_prefix import MetaPrefix
 from .services.memory_store import MemoryStore
 from .services.core_editor import CoreEditor, GlobalCoreEditor
 from .services.note_editor import GlobalNoteEditor, NoteEditor
@@ -81,12 +84,16 @@ def _validate_core(core_limit, grant, grant_field):
     return core_limit
 
 
-def _assemble_meta_agent(model, workdir, session_dir, task, *, editor, tool_allowlist, resume, max_steps, read_only_global=False, core_module=None):
+def _assemble_meta_agent(model, workdir, session_dir, task, *, editor, tool_allowlist, resume, max_steps, read_only_global=False, store, include_meta_cores, core_module=None):
     """Shared narrow assembly for an already-bound editor."""
+    if type(include_meta_cores) is not bool:
+        raise ValueError("include_meta_cores must be boolean")
     lookup = MetaLookup(editor)
     notes = MetaNotes(editor)
     modules = [lookup, notes] + ([core_module] if core_module is not None else [])
     enabled = [tool.name for module in modules for tool in module.tools] + ["finish"]
+    # No-tool extension: assembly routes non-ToolModule extensions to services.
+    extensions_modules = modules + ([MetaPrefix(store)] if include_meta_cores else [])
     # Pre-validate against the declared tools only; assemble re-checks
     # against its full enabled set (which adds the built-in finish).
     grants = resolve_tools(tool_allowlist, enabled, project=False)
@@ -101,7 +108,7 @@ def _assemble_meta_agent(model, workdir, session_dir, task, *, editor, tool_allo
             raise ValueError("Global writes require allow_global_write=True")
 
     def extensions(**_kwargs):
-        return modules
+        return extensions_modules
 
     return assemble(
         model, workdir, session_dir, task,
@@ -120,7 +127,7 @@ def _assemble_meta_agent(model, workdir, session_dir, task, *, editor, tool_allo
     )
 
 
-def build_meta_agent(model, workdir, session_dir, task, *, store, individual_scope, tool_allowlist, resume=False, max_steps=100, core_limit=None, allow_publish=False):
+def build_meta_agent(model, workdir, session_dir, task, *, store, individual_scope, tool_allowlist, resume=False, max_steps=100, core_limit=None, allow_publish=False, include_meta_cores=False):
     """Build a narrow meta agent bound to one store and one scope.
 
     ``tool_allowlist`` must be an explicit, nonempty list/tuple naming
@@ -138,10 +145,10 @@ def build_meta_agent(model, workdir, session_dir, task, *, store, individual_sco
         core_module = MetaCore(CoreEditor(store, individual_scope, limit=core_limit, count=_utf8_count, allow_publish=allow_publish))
     return _assemble_meta_agent(model, workdir, session_dir, task, editor=editor,
                                 tool_allowlist=tool_allowlist, resume=resume, max_steps=max_steps,
-                                core_module=core_module)
+                                core_module=core_module, store=store, include_meta_cores=include_meta_cores)
 
 
-def build_global_meta_agent(model, workdir, session_dir, task, *, store, tool_allowlist, allow_global_write=False, resume=False, max_steps=100, core_limit=None, allow_global_publish=False):
+def build_global_meta_agent(model, workdir, session_dir, task, *, store, tool_allowlist, allow_global_write=False, resume=False, max_steps=100, core_limit=None, allow_global_publish=False, include_meta_cores=False):
     """Build a narrow meta agent bound to the literal ``global`` scope.
 
     Global core publication requires core_limit in UTF-8 bytes and
@@ -165,4 +172,4 @@ def build_global_meta_agent(model, workdir, session_dir, task, *, store, tool_al
     return _assemble_meta_agent(model, workdir, session_dir, task, editor=editor,
                                 tool_allowlist=tool_allowlist, resume=resume, max_steps=max_steps,
                                 read_only_global=not allow_global_write,
-                                core_module=core_module)
+                                core_module=core_module, store=store, include_meta_cores=include_meta_cores)

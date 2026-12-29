@@ -324,7 +324,7 @@ class DialogStore:
                     except sqlite3.Error: pass
                 raise
 
-    def begin(self, dialog_id, request_id, expected):
+    def begin(self, dialog_id, request_id, expected, *, text=None):
         _check_id(dialog_id, "dialog_id")
         _check_id(request_id, "request_id")
         _check_version(expected)
@@ -352,7 +352,8 @@ class DialogStore:
                 if row[5] != expected:
                     cur.execute("ROLLBACK")
                     raise Conflict("stale draft version")
-                if not row[4].strip():
+                message = row[4] if text is None else _check_text(text, "text", _MAX_DRAFT)
+                if not message.strip():
                     cur.execute("ROLLBACK")
                     raise ValueError("draft is blank")
                 run_id = uuid.uuid4().hex
@@ -367,7 +368,7 @@ class DialogStore:
                         "SELECT session_id FROM messages WHERE dialog_id=? AND run_id=? AND role='user'",
                         (dialog_id, row[6])).fetchone()[0]
                 cur.execute("INSERT INTO messages(dialog_id, role, text, run_id, session_id) VALUES(?,?,?,?,?)",
-                            (dialog_id, "user", row[4], run_id, session_id))
+                            (dialog_id, "user", message, run_id, session_id))
                 cur.execute("INSERT INTO begin_requests(request_id, dialog_id, expected, run_id) VALUES(?,?,?,?)", (request_id, dialog_id, expected, run_id))
                 cur.execute("COMMIT")
                 return (run_id, True)

@@ -71,7 +71,7 @@ class MemoryConfigTests(unittest.TestCase):
 
     # Scope
     def test_bad_scopes(self):
-        for bad in ("", "   ", "global", "Global", "a\x01b", "x" * 129, 42, None):
+        for bad in ("", "   ", "global", "Global", "meta", " META ", "a\x01b", "x" * 129, 42, None):
             self.assert_invalid(self.good(individual_scope=bad))
         self.assertEqual(self.parse(self.good(individual_scope="x" * 128)).individual_scope, "x" * 128)
 

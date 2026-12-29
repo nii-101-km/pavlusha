@@ -1,3 +1,16 @@
+# Pavlusha 0.17.0
+
+## Dialog memory, MetaPavlusha and sleep
+
+- Give each new web dialog a private memory core with `--dialog-cores`. Dialogs can share a profile and workspace while keeping separate notes. The global core is shared and the Meta core stays separate.
+- Browse notes, inspect revisions and edit or archive entries with explicit permissions. Concurrent edits are checked against the saved version.
+- Chat with MetaPavlusha using a local model. Set generation defaults for new chats. Manual note editing and agent writes have separate grants. Agent writes are off by default.
+- Run sleep manually to update a dialog’s core from completed exchanges. Add `--sleep-idle-seconds` to queue successful tasks for processing during idle time. Foreground web tasks take priority. Progress is saved between runs.
+
+## Upgrading from 0.16.0
+
+Back up your private memory database and launcher data before upgrading. Existing dialogs retain their bindings. The names `meta` and `global` are reserved regardless of case. Check individual scope names before enabling memory. Use a trusted single-user machine and trusted local model servers. PavCore stays at 0.1.0.
+
 # Pavlusha 0.16.0
 
 ## Local web interface

@@ -50,8 +50,8 @@ def _validate_scope(value):
         raise ValueError("individual_scope is too long")
     if not all(char.isprintable() for char in value):
         raise ValueError("individual_scope must be printable")
-    if value.lower() == "global":
-        raise ValueError("individual_scope must not be global")
+    if value.casefold() in {"global", "meta"}:
+        raise ValueError("individual_scope must not be global or meta")
     return value
 
 

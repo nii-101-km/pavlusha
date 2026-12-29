@@ -72,18 +72,19 @@ def _hypothesis_text(title, content):
 class MemoryStore:
     filename = "pavlusha-memory.sqlite3"
 
-    def __init__(self, directory=None, *, read_only=False):
-        if read_only and directory is None:
-            raise ValueError("Read-only memory requires an existing database")
+    def __init__(self, directory=None, *, read_only=False, existing_only=False):
+        existing_only = existing_only or read_only
+        if existing_only and directory is None:
+            raise ValueError("Expected an existing memory database")
         path = ":memory:"
         if directory is not None:
             root = Path(directory)
-            if not read_only:
+            if not existing_only:
                 root.mkdir(mode=0o700, parents=True, exist_ok=True)
             path = root / self.filename
             if path.is_symlink() or root.is_symlink():
                 raise ValueError("Memory storage cannot be a symbolic link")
-            if not read_only:
+            if not existing_only:
                 try:
                     path.touch(mode=0o600, exist_ok=False)
                 except FileExistsError:
@@ -92,16 +93,16 @@ class MemoryStore:
                 raise ValueError("Expected a private memory database")
         self.path = None if directory is None else path.resolve(strict=True)
         self._lock = RLock()
-        if read_only:
-            path = self.path.as_uri() + "?mode=ro"
-        self._db = sqlite3.connect(path, uri=read_only, isolation_level=None, check_same_thread=False)
+        if existing_only:
+            path = self.path.as_uri() + ("?mode=ro" if read_only else "?mode=rw")
+        self._db = sqlite3.connect(path, uri=existing_only, isolation_level=None, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.create_function("hypothesis_text", 2, _hypothesis_text, deterministic=True)
         self._db.create_function("fold", 1, str.casefold, deterministic=True)
         try:
             if read_only:
                 self._db.execute("PRAGMA query_only=ON")
-            else:
+            elif not existing_only:
                 self._db.executescript(_SCHEMA)
                 self._db.execute("INSERT OR IGNORE INTO store_identity VALUES (1, ?)", (uuid4().hex,))
             identity = self._db.execute("SELECT store_id FROM store_identity WHERE singleton=1").fetchone()

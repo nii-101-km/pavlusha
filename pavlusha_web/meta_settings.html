@@ -1,0 +1,115 @@
+<style>
+#meta-options{width:min(510px,94vw);max-height:92dvh;border:1px solid var(--border);padding:22px;border-radius:18px;color:var(--ink)}
+#meta-options::backdrop{background:#102e2973}
+#meta-options header,#meta-options footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0}
+#meta-options h2{margin:0;font-size:21px}
+#meta-options p,#meta-options small{color:var(--muted);font-size:13px;line-height:1.55}
+#meta-config{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+#meta-config label{display:grid;gap:6px;margin:0;font-size:14px}
+#meta-config input,#meta-config select{min-width:0;width:100%}
+#meta-config #meta-grant{display:flex;align-items:start;gap:10px;padding:12px;border-radius:12px;background:var(--bg)}
+#meta-grant input{width:auto;flex-shrink:0}
+#meta-grant small{display:block;margin-top:4px}
+#meta-options footer,#meta-grant{grid-column:1/-1}
+#meta-save{flex-shrink:0}
+#meta-result[data-error=true]{color:#922d21}
+</style>
+<dialog id="meta-options" aria-labelledby="meta-options-title">
+  <header><h2 id="meta-options-title"></h2><button id="meta-options-close" autofocus>×</button></header>
+  <p id="meta-options-info"></p>
+  <form id="meta-config" autocomplete="off">
+    <label><span id="meta-effort-label"></span><select id="meta-effort"></select></label>
+    <label><span id="meta-tokens-label"></span><input id="meta-tokens" type="number" min="1" max="1048576" required></label>
+    <label><span id="meta-temperature-label"></span><input id="meta-temperature" type="number" min="0" max="2" step="any" required></label>
+    <label><span id="meta-timeout-label"></span><input id="meta-timeout" type="number" min="0" max="3600" step="any" required></label>
+    <label id="meta-grant"><input id="meta-write" type="checkbox">
+      <span><span id="meta-write-label"></span><small id="meta-write-info"></small></span></label>
+    <footer><small id="meta-result" role="status"></small><button class="primary" id="meta-save"></button></footer>
+  </form>
+</dialog>
+<script>
+(() => {
+  const panel=$('meta-options'), form=$('meta-config'), close=$('meta-options-close')
+  const save=$('meta-save'), status=$('meta-result'), write=$('meta-write')
+  const ru=$('meta').lang==='ru', t=(a,b)=>ru?a:b
+  panel.lang=ru?'ru':'en'
+  $('meta-options-title').textContent=t('Настройки Метапавлуши','MetaPavlusha settings')
+  close.setAttribute('aria-label',t('Закрыть','Close'))
+  $('meta-options-info').textContent=t('Параметры применяются к новым беседам. Открытая беседа сохранит прежние настройки.',
+    'These defaults apply to new chats. Existing chats keep their settings.')
+  $('meta-effort-label').textContent=t('Рассуждения','Reasoning')
+  $('meta-temperature-label').textContent=t('Температура','Temperature')
+  $('meta-tokens-label').textContent=t('Лимит токенов','Token limit')
+  $('meta-timeout-label').textContent=t('Тайм-аут, с','Timeout, s')
+  $('meta-write-label').textContent=t('Разрешить агенту создавать и менять свои заметки','Let the agent create and edit its own notes')
+  save.textContent=t('Сохранить','Save')
+  const fields={max_tokens:$('meta-tokens'),temperature:$('meta-temperature'),timeout:$('meta-timeout'),reasoning_effort:$('meta-effort')}
+  for(const [key,text] of Object.entries({default:t('По умолчанию','Default'),none:t('Без рассуждений','None'),minimal:t('Минимальные','Minimal'),low:t('Низкие','Low'),medium:t('Средние','Medium'),high:t('Высокие','High'),xhigh:t('Очень высокие','Extra high'),max:t('Максимальные','Maximum')}))
+    fields.reasoning_effort.add(new Option(text,key))
+  let seq=0, snapshot=null, saving=false, stale=false
+  function values(){
+    return {reasoning_effort:fields.reasoning_effort.value,max_tokens:fields.max_tokens.valueAsNumber,
+      temperature:fields.temperature.valueAsNumber,timeout:fields.timeout.valueAsNumber,agent_write:write.checked}
+  }
+  const dirty=()=>snapshot && Object.entries(values()).some(([k,v])=>v!==snapshot.settings[k])
+  function controls(){
+    for(const input of Object.values(fields))input.disabled=saving || !snapshot
+    write.disabled=saving || !snapshot?.can_write
+    close.disabled=saving
+    save.disabled=saving || stale || !dirty() || !(fields.timeout.valueAsNumber>0)
+  }
+  function message(text,error=false){
+    status.textContent=text
+    status.dataset.error=String(error)
+  }
+  function render(data){
+    snapshot=data
+    for(const [key,input] of Object.entries(fields))input.value=data.settings[key]
+    write.checked=data.settings.agent_write
+    $('meta-write-info').textContent=data.can_write
+      ?t('Без доступа к чужим беседам и без записи в ядра.','No access to other dialogs or core updates.')
+      :t('Запись агентом отключена при запуске.','Agent writes are disabled at launch.')
+    controls()
+  }
+  function dismiss(){
+    if(!saving && (!dirty() || confirm(t('Отменить изменения?','Discard changes?'))))panel.close()
+  }
+  close.onclick=dismiss
+  panel.oncancel=e=>{e.preventDefault();dismiss()}
+  panel.onclose=()=>{if(!panel.open){seq++;snapshot=null;form.reset()}}
+  form.oninput=()=>{if(!stale)message('');controls()}
+  $('meta-settings').onclick=async()=>{
+    if(panel.open)return
+    const token=++seq
+    snapshot=null
+    stale=saving=false
+    form.reset()
+    controls()
+    $('meta-write-info').textContent=''
+    message(t('Загрузка…','Loading…'))
+    panel.showModal()
+    try{
+      const data=await post('/api/meta',{op:'settings'})
+      if(panel.open && token===seq){render(data);message('')}
+    }catch{if(token===seq)message(t('Настройки недоступны','Settings unavailable'),true)}
+  }
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    if(save.disabled || !snapshot)return
+    const token=seq, settings=values()
+    saving=true
+    controls()
+    try{
+      const result=await post('/api/meta',{op:'save_settings',expected:snapshot.version,settings})
+      if(token!==seq || !panel.open)return
+      render(result)
+      message(t('Сохранено для новых бесед','Saved for new chats'))
+    }catch(error){
+      if(token!==seq)return
+      stale=error.status===409
+      message(stale?t('Настройки изменились. Откройте их заново.','Settings changed. Reopen this panel.'):
+        t('Не удалось сохранить. Проверьте параметры.','Could not save. Check the values.'),true)
+    }finally{if(token===seq){saving=false;controls()}}
+  }
+})()
+</script>
