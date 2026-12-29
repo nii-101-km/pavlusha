@@ -121,6 +121,14 @@ class Journal(Module):
             raise AgentError(f"Cannot read session snapshot {self.path}: {exc}") from exc
         return record
 
+    def confirmed_boundary(self, session_id, turn_id):
+        """Confirm the worker stopped at the latest complete journal boundary."""
+        try:
+            state = self._read()["state"]
+        except AgentError:
+            return False
+        return state.get("session_id") == session_id and state["turn_id"] == turn_id
+
     def replay(self):
         # Called after Session has validated its state and restored MemoryHistory.
         record, self._loaded = self._loaded, None

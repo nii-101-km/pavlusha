@@ -1,0 +1,564 @@
+<style>
+#dialogs[hidden],#launcher[hidden]{display:none}
+#dialogs{height:100dvh;display:grid;grid-template-columns:clamp(240px,23vw,320px) minmax(0,1fr);background:#fff}
+#dialogs aside{background:var(--bg);border-right:1px solid var(--border);padding:20px;overflow:auto}
+#dialogs aside .brand{margin-bottom:24px}
+#dialogs aside button{width:100%;margin-bottom:6px}
+#dlg-list{margin-top:12px}
+#dlg-views{display:flex;gap:4px;padding-top:12px}
+#dlg-views button{background:transparent;font-size:13px;padding:8px 4px;color:var(--muted)}
+#dlg-views button[aria-pressed=true]{background:white;color:var(--accent);box-shadow:0 1px 5px #172a2c15}
+#dlg-manage{letter-spacing:2px;padding:8px}
+#dlg-properties{border:1px solid var(--border);border-radius:16px;padding:22px;width:min(440px,92vw);color:var(--ink)}
+#dlg-properties::backdrop{background:#102e2973}
+#dlg-properties footer{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:18px}
+#dlg-archive{margin-right:auto}
+#dlg-archive-note{margin-top:14px;font-size:13px}
+#dlg-text[readonly]{color:var(--muted);background:var(--bg)}
+#dlg-list button{text-align:left;background:transparent;overflow-wrap:anywhere;font-weight:550}
+#dlg-list button[aria-current=true]{background:#dceee5;color:#134e41}
+#dlg-list small,#dlg-path{display:block;color:var(--muted);font-size:12px;font-weight:400;margin-top:3px}
+#dlg-chat{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}
+#dlg-chat header{padding:16px 22px;gap:12px}
+#dlg-chat header div{min-width:0;flex:1}
+#dlg-chat h2,#dlg-path{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dlg-feed{overflow:auto;padding:20px}
+#dlg-feed article,#dlg-compose{max-width:780px;margin:0 auto 22px}
+#dlg-feed article{overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.65}
+#dlg-feed b{display:block;font-size:13px;color:var(--accent);margin-bottom:6px}
+#dlg-feed article.user{background:#edf5f0;padding:14px 18px;border-radius:16px}
+#dlg-compose{width:calc(100% - 32px);border:1px solid #cddcd5;border-radius:16px;padding:12px;background:white;box-shadow:0 6px 24px #172a2c0a}
+#dlg-compose:focus-within{border-color:var(--accent)}
+#dlg-compose textarea{min-height:80px;height:12vh;border:0;box-shadow:none;padding:6px;max-height:30vh}
+#dlg-compose footer{display:flex;align-items:center;gap:10px;justify-content:space-between}
+#dlg-status{font-size:13px;overflow-wrap:anywhere}
+#dlg-menu{display:none}
+#dlg-run{flex-wrap:wrap}
+#dlg-progress{flex:1}
+#dlg-pause{padding:7px 12px}
+#dlg-feed .clarification{border-left:3px solid #78ae9a;padding-left:16px}
+#dlg-preview{border-top:1px solid var(--border);padding-top:12px}
+#dlg-preview b::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#25937b;margin-right:8px}
+#dlg-correction{margin-bottom:10px}
+#dlg-correction textarea{border:1px solid var(--border);margin-bottom:6px;resize:vertical}
+#dlg-correction footer{flex-wrap:wrap}
+#dlg-correction small{color:var(--muted)}
+#dlg-compose:has(#dlg-correction:not([hidden])) #dlg-text{min-height:44px;height:6vh}
+@media(max-height:650px){#dlg-compose{max-height:48dvh;overflow:auto}}
+#dlg-run:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 8px;padding:0 0 10px;border-bottom:1px solid var(--border);font-size:13px}
+#dlg-stop,#dlg-confirm{background:#ffebe6;color:#962e20}
+#dlg-stop{padding:7px 12px}
+#dlg-confirmation{border:1px solid var(--border);border-radius:16px;padding:22px;width:min(420px,92vw);color:var(--ink)}
+#dlg-confirmation::backdrop{background:#102e2973}
+#dlg-confirmation h2{overflow-wrap:anywhere}
+#dlg-confirmation footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px;flex-wrap:wrap}
+@media(max-width:720px){
+ #launcher header{flex-wrap:wrap;gap:8px}
+ #dialogs{grid-template-columns:100%}
+ #dialogs aside{display:none}
+ #dialogs.library aside{display:block}
+ #dialogs.library #dlg-chat{display:none}
+ #dlg-menu{display:block}
+ #dlg-chat header{padding:10px;gap:6px}
+ #dlg-chat header button{font-size:13px;padding:9px}
+}
+</style>
+<main id="dialogs" hidden>
+ <aside>
+  <div class="brand"><span class="dot">✳</span>Pavlusha</div>
+  <button class="primary" id="dlg-new"></button>
+  <button id="dlg-refresh"></button>
+  <div id="dlg-views"><button id="dlg-inbox"></button><button id="dlg-archives"></button></div>
+  <nav id="dlg-list"></nav>
+ </aside>
+ <section id="dlg-chat">
+  <header>
+   <button id="dlg-menu">☰</button>
+   <div><h2 id="dlg-title"></h2><span id="dlg-path"></span></div>
+   <button id="dlg-manage" aria-haspopup="dialog" hidden>•••</button>
+   <button id="dlg-tools" aria-haspopup="dialog" disabled></button>
+   <button id="dlg-task" aria-controls="task-panel" aria-expanded="false" disabled></button>
+   <button id="dlg-memory"></button><button id="dlg-home"></button>
+  </header>
+  <div id="dlg-feed" tabindex="0"></div>
+  <form id="dlg-compose">
+   <div id="dlg-run" hidden><span role="status" id="dlg-progress"></span>
+    <button type="button" id="dlg-pause" hidden></button>
+    <button type="button" id="dlg-stop" hidden></button></div>
+   <section id="dlg-correction" hidden>
+    <label for="dlg-detail" id="dlg-detail-label"></label>
+    <textarea id="dlg-detail" maxlength="8000" autocomplete="off"></textarea>
+    <footer><small id="dlg-hint"></small><button type="button" class="primary" id="dlg-resume"></button></footer>
+   </section>
+   <textarea id="dlg-text" maxlength="32000" disabled></textarea>
+   <footer><p id="dlg-status" role="status"></p><button type="button" id="dlg-restore" hidden></button><button class="primary" id="dlg-send" disabled></button></footer>
+  </form>
+ </section>
+ <dialog id="dlg-properties" aria-labelledby="dlg-name-label">
+  <form id="dlg-edit">
+   <label id="dlg-name-label" for="dlg-name"></label>
+   <input id="dlg-name" required maxlength="120" autocomplete="off">
+   <p id="dlg-archive-note"></p>
+   <footer><button type="button" id="dlg-archive"></button>
+    <button type="button" id="dlg-dismiss"></button>
+    <button class="primary" id="dlg-rename"></button></footer>
+  </form>
+ </dialog>
+ <dialog id="dlg-confirmation" aria-labelledby="dlg-heading" aria-describedby="dlg-warning">
+  <h2 id="dlg-heading"></h2><p id="dlg-warning"></p>
+  <footer><button id="dlg-keep" autofocus></button><button id="dlg-confirm"></button></footer>
+ </dialog>
+</main>
+<script>
+(() => {
+  const ui = id => $('dlg-'+id)
+  const ru = navigator.language.startsWith('ru')
+  const t = (a,b) => ru ? a : b
+  const root = $('dialogs'), input = ui('text'), send = ui('send')
+  const api = data => post('/api/dialogs',data)
+  const states = {
+    pausing:t('Запрошена пауза…','Pausing…'),paused:t('На паузе','Paused'),
+    stopping:t('Останавливается…','Stopping…'),stopped:t('Остановлено','Stopped'),
+    cancelled:t('Снято с очереди','Removed from queue'),
+    queued:t('В очереди','Queued'),question:t('Ждёт ответа','Awaiting reply'),
+    idle:t('Новый','New'),running:t('В работе','Running'),done:t('Готово','Done'),
+    pending:t('Нужна проверка','Check result'),error:t('Ошибка','Error')
+  }
+  root.lang = ru ? 'ru' : 'en'
+  $('open-dialogs').textContent = t('Диалоги','Dialogs')
+  $('create-dialog').textContent = t('Создать диалог','Create dialog')
+  ui('menu').setAttribute('aria-label',$('open-dialogs').textContent)
+  ui('new').textContent = t('＋ Новый диалог','＋ New dialog')
+  ui('refresh').textContent = t('Обновить','Refresh')
+  ui('memory').textContent = $('open-memory').textContent
+  ui('memory').onclick = () => $('open-memory').click()
+  ui('home').textContent = t('Запуск','Launcher')
+  send.textContent = t('Отправить','Send')
+  input.placeholder = t('Напишите Павлуше…','Message Pavlusha…')
+  input.setAttribute('aria-label',input.placeholder)
+  let archived = false, editTarget
+  const properties = ui('properties')
+  ui('inbox').textContent=t('Диалоги','Dialogs')
+  ui('archives').textContent=t('Архив','Archive')
+  ui('manage').title=t('Управление диалогом','Manage dialog')
+  ui('manage').setAttribute('aria-label',ui('manage').title)
+  ui('name-label').textContent=t('Название диалога','Dialog title')
+  ui('rename').textContent=t('Сохранить','Save')
+  ui('dismiss').textContent=t('Отмена','Cancel')
+  ui('archive').textContent=t('В архив','Archive')
+  ui('restore').textContent=t('Восстановить','Restore')
+  ui('dismiss').onclick=()=>properties.close()
+  ui('manage').onclick=()=>{
+    if(!current || current.archived || busy) return
+    editTarget={id:current.id,expected:current.meta_version}
+    ui('name').value=current.title
+    const allowed=['idle','done','error','stopped','cancelled'].includes(current.state)
+    ui('archive').disabled=!allowed
+    ui('archive-note').textContent=allowed ?
+      t('Архив сохраняет переписку и черновик. Диалог можно восстановить.',
+        'Archiving keeps messages and drafts. You can restore the dialog later.') :
+      t('Архив доступен после завершения задачи и проверки результата.',
+        'Archiving is available after the task finishes and its outcome is known.')
+    properties.showModal()
+    ui('name').select()
+  }
+  ui('edit').onsubmit=event=>{
+    event.preventDefault()
+    const title=ui('name').value.trim()
+    if(!title){ui('name').focus();return}
+    const request={op:'rename',...editTarget,title}
+    properties.close()
+    navigate(async()=>{await api(request);await load(request.id,false)})
+  }
+  ui('archive').onclick=()=>{
+    const request={op:'archive',...editTarget,archived:true}
+    properties.close()
+    navigate(async()=>{await api(request);await load(null,false)})
+  }
+  ui('restore').onclick=()=>{
+    if(!current?.archived) return
+    const request={op:'archive',id:current.id,expected:current.meta_version,archived:false}
+    navigate(async()=>{await api(request);await load(request.id,false)})
+  }
+  ui('inbox').onclick=()=>navigate(()=>load(null,false))
+  ui('archives').onclick=()=>navigate(()=>load(null,true))
+  const error = t('Связь с сервером потеряна. Обновите список.','Server unavailable. Refresh the list.')
+  let current = null, busy = false, timer, saving, pendingSend, creation
+  const notice = text => {ui('status').textContent = text}
+  const confirmation = ui('confirmation')
+  const active = state => ['queued','running','pausing','paused','stopping'].includes(state)
+  const corrections = new Map()
+  const detail = ui('detail')
+  const pauseKey = item => item.run_id+':'+item.epoch
+  let changing = false, liveTimer, liveTicket = 0, lastSeq = -1
+  ui('pause').textContent = t('Пауза','Pause')
+  ui('detail-label').textContent = t('Уточнение к текущей задаче','Clarification for this task')
+  ui('hint').textContent = t('Можно оставить пустым','Optional')
+  detail.oninput = () => {
+    if(current?.state==='paused') corrections.set(pauseKey(current),detail.value)
+    controls()
+  }
+  detail.onkeydown = event => {
+    if(event.key==='Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing){
+      event.preventDefault()
+      ui('resume').click()
+    }
+  }
+  ui('pause').onclick = () => changePause('pause')
+  ui('resume').onclick = () => changePause('resume')
+  async function changePause(op){
+    const target = current
+    if(busy || stopping || changing || !target?.run_id ||
+       target.state!==(op==='pause'?'running':'paused')) return
+    const request = {op,id:target.id,run_id:target.run_id,epoch:target.epoch}
+    if(op==='resume') request.text=detail.value
+    changing=true
+    controls()
+    try{
+      const response = await api(request)
+      if(op==='resume') corrections.delete(pauseKey(target))
+      if(target!==current) return
+      if(op==='resume' && request.text.trim()){
+        const entry=document.createElement('article')
+        const author=document.createElement('b')
+        entry.className='clarification'
+        author.textContent=t('Ваше уточнение','Your clarification')
+        entry.append(author,document.createTextNode(request.text))
+        ui('feed').append(entry)
+        ui('feed').scrollTop=ui('feed').scrollHeight
+      }
+      setPhase(response)
+    } catch {
+      if(target===current){
+        notice(t('Команда не подтверждена. Проверяю состояние…','Command not confirmed. Checking status…'))
+        await refresh()
+      }
+    } finally {changing=false; controls()}
+  }
+  function setPhase(data){
+    refreshId++
+    const wasPaused = current.state==='paused'
+    if(wasPaused && (data.state!=='paused' || data.epoch!==current.epoch))
+      corrections.delete(pauseKey(current))
+    current.state=data.state
+    current.epoch=data.epoch
+    const badge=document.getElementById('badge-'+current.id)
+    if(badge){
+      badge.dataset.state=current.state
+      badge.textContent=label(current.state,!!current.draft)
+    }
+    if(current.state==='paused') detail.value=corrections.get(pauseKey(current)) || ''
+    if(current.state!=='running') ui('preview')?.remove()
+    if(current.state!=='paused') detail.value=''
+    controls()
+    schedule()
+    watch()
+  }
+  function watch(){
+    clearTimeout(liveTimer)
+    const ticket=++liveTicket, target=current
+    if(root.hidden || !target?.run_id || !Number.isInteger(target.epoch) ||
+       !['running','pausing','paused'].includes(target.state)) return
+    liveTimer=setTimeout(async()=>{
+      try{
+        if(busy || changing || stopping || document.hidden) return
+        const update=await api({op:'live',id:target.id,run_id:target.run_id})
+        if(ticket!==liveTicket || root.hidden || target!==current || changing || busy ||
+           update.run_id!==target.run_id) return
+        if(update.epoch<target.epoch){
+          await refresh()
+          return
+        }
+        if(update.state!==target.state || update.epoch!==target.epoch){
+          if(['running','pausing','paused'].includes(update.state)) setPhase(update)
+          else await refresh()
+          return
+        }
+        if(update.seq<=lastSeq || update.state!=='running') return
+        lastSeq=update.seq
+        if(!update.preview){ui('preview')?.remove();return}
+        const feed=ui('feed')
+        const follow=feed.scrollHeight-feed.scrollTop-feed.clientHeight<60
+        let box=ui('preview')
+        if(!box){
+          box=document.createElement('article')
+          box.id='dlg-preview'
+          const heading=document.createElement('b')
+          heading.textContent=t('Павлуша · Ответ формируется','Pavlusha · Draft response')
+          box.append(heading,document.createElement('span'))
+          feed.append(box)
+        }
+        box.lastChild.textContent=update.preview
+        if(follow) feed.scrollTop=feed.scrollHeight
+      } catch {
+        if(ticket===liveTicket && current===target) notice(error)
+      } finally {if(ticket===liveTicket) watch()}
+    },target.state==='running'?300:650)
+  }
+  let stopTarget = null, stopping = false
+  function sameRun(request,dialog){
+    return request && dialog && request.id===dialog.id && request.run_id===dialog.run_id &&
+      request.expected_state===dialog.state && request.epoch===dialog.epoch
+  }
+  ui('keep').textContent = t('Назад','Back')
+  ui('keep').onclick = () => confirmation.close()
+  confirmation.onclose = () => {stopTarget=null}
+  ui('stop').onclick = () => {
+    if(!current?.run_id || !['queued','running','pausing','paused'].includes(current.state) || busy || stopping) return
+    stopTarget={op:'stop',id:current.id,run_id:current.run_id,expected_state:current.state,epoch:current.epoch}
+    const queued = current.state==='queued'
+    ui('heading').textContent = queued ? t('Снять задачу с очереди?','Remove queued task?') :
+      t('Остановить задачу?','Stop task?')
+    ui('warning').textContent = current.title+' · '+(queued ?
+      t('Если выполнение уже началось, запрос будет отклонён.','If work has started, this request will be rejected.') :
+      t('Уже внесённые изменения останутся. Остановка может занять время.',
+        'Changes already made will remain. Stopping may take time.'))
+    ui('confirm').textContent = ui('stop').textContent
+    confirmation.showModal()
+  }
+  ui('confirm').onclick = async()=>{
+    const request = stopTarget
+    confirmation.close()
+    if(!sameRun(request,current) || stopping || busy) return
+    stopping=true
+    controls()
+    try{
+      await api(request)
+      if(sameRun(request,current)) await refresh()
+    } catch {
+      if(sameRun(request,current)){
+        await refresh()
+        if(sameRun(request,current))
+          notice(t('Остановка не подтверждена. Проверьте статус задачи.','Stop not confirmed. Check task status.'))
+      }
+    } finally {stopping=false; controls()}
+  }
+  function controls(){
+    const state = current?.state
+    if(confirmation.open && !sameRun(stopTarget,current)) confirmation.close()
+    ui('run').hidden = !active(state)
+    ui('progress').textContent = active(state) ? states[state] : ''
+    ui('stop').hidden = !current?.run_id || !['queued','running','pausing','paused'].includes(state)
+    ui('pause').hidden = state!=='running' || !Number.isInteger(current?.epoch)
+    ui('pause').disabled = busy || stopping || changing
+    ui('correction').hidden = state!=='paused'
+    detail.disabled = busy || stopping || changing
+    ui('resume').disabled = detail.disabled
+    ui('resume').textContent = detail.value.trim() ? t('Уточнить и продолжить','Clarify and resume') : t('Продолжить','Resume')
+    ui('stop').disabled = busy || stopping || changing
+    ui('stop').textContent = state==='queued' ? t('Снять с очереди','Remove from queue') : t('Остановить','Stop')
+    ui('manage').hidden = !current || archived
+    ui('manage').disabled = ui('restore').disabled = busy
+    ui('restore').hidden = !current || !archived
+    input.readOnly = archived
+    input.hidden = archived && !current?.draft
+    send.hidden = archived
+    input.disabled = busy || !current
+    send.disabled = busy || archived || !current?.can_send || !input.value.trim()
+    $('create-dialog').disabled = $('open-dialogs').disabled = busy
+  }
+  async function save(){
+    clearTimeout(timer)
+    if(saving) await saving
+    while(current && input.value !== current.draft){
+      const text = input.value, target = current
+      saving = api({op:'draft',id:target.id,text,expected:target.draft_version}).then(result=>{
+        target.draft_version = result.draft_version
+        target.draft = text
+        notice(t('Черновик сохранён','Draft saved'))
+        const badge = document.getElementById('badge-'+target.id)
+        if(badge) badge.textContent = label(target.state,!!text)
+      }).finally(()=>{saving=null})
+      await saving
+    }
+  }
+  const unsaved = t('Текст не сохранён. Скопируйте его перед перезагрузкой.',
+                    'Unsaved text. Copy it before reloading.')
+  input.oninput = () => {
+    controls()
+    notice(t('Сохраняю…','Saving…'))
+    clearTimeout(timer)
+    timer = setTimeout(()=>save().catch(()=>notice(unsaved)),400)
+  }
+  window.addEventListener('beforeunload',event=>{
+    if(saving || (current && current.draft !== input.value)){
+      event.preventDefault()
+      event.returnValue = true
+    }
+  })
+  function label(state,draft){
+    return (states[state] || state)+(draft?t(' · Черновик',' · Draft'):'')
+  }
+  function display(dialog,items){
+    current = dialog
+    root.dispatchEvent(new CustomEvent("dialogchange",{detail:dialog}))
+    ui('inbox').setAttribute('aria-pressed',String(!archived))
+    ui('archives').setAttribute('aria-pressed',String(archived))
+    lastSeq=-1
+    detail.value = dialog?.state==='paused' ? corrections.get(pauseKey(dialog)) || '' : ''
+    root.hidden = false
+    $('launcher').hidden = true
+    root.classList.toggle('library',!dialog && archived)
+    ui('list').replaceChildren()
+    for(const item of items){
+      const button = document.createElement('button')
+      button.textContent = item.title
+      button.setAttribute('aria-current',String(item.id===dialog?.id))
+      const badge = document.createElement('small')
+      badge.dataset.state = item.state
+      badge.id = 'badge-'+item.id
+      badge.textContent = label(item.state,item.has_draft)
+      button.append(badge)
+      button.onclick = () => navigate(()=>load(item.id))
+      ui('list').append(button)
+    }
+    if(!items.length) ui('list').textContent=archived ? t('Архив пуст','Archive is empty') : t('Нет диалогов','No dialogs')
+    ui('title').textContent = dialog?.title || (archived ? ui('archives') : ui('inbox')).textContent
+    const path = dialog?.settings.workdir || ''
+    ui('path').textContent = ui('path').title = path
+    const feed = ui('feed')
+    feed.replaceChildren()
+    for(const m of dialog?.messages || []){
+      const entry = document.createElement('article')
+      const author = document.createElement('b')
+      if(m.role==='user') entry.className='user'
+      author.textContent = m.role==='user' ? t('Вы','You') : 'Pavlusha'
+      if(m.role==='clarification'){
+        entry.className='clarification'
+        author.textContent=t('Ваше уточнение','Your clarification')
+      }
+      entry.append(author,document.createTextNode(m.text))
+      feed.append(entry)
+    }
+    if(!feed.childElementCount) feed.textContent = dialog ?
+      t('Здесь появится переписка.','Your conversation will appear here.') :
+      t('Создайте диалог в форме запуска.','Create a dialog from the launcher.')
+    feed.scrollTop = feed.scrollHeight
+    if(dialog) sessionStorage.setItem(archived?'pavlusha.archive':'pavlusha.dialog',dialog.id)
+    input.value = dialog?.draft || ''
+    notice(dialog && !active(dialog.state) ? states[dialog.state] : '')
+    input.placeholder = dialog?.state==='done'
+      ? t('Новая задача без переноса контекста…','New task without prior context…')
+      : dialog?.state==='question' ? t('Ответьте Павлуше…','Reply to Pavlusha…') : input.getAttribute('aria-label')
+    schedule()
+    watch()
+    if(['stopped','cancelled'].includes(dialog?.state))
+      notice(states[dialog.state]+t(' · Следующее сообщение начнёт новую задачу',' · Next message starts a new task'))
+    if(dialog?.state==='done') notice(t('Готово · Следующее сообщение начнёт новую задачу','Done · Next message starts a new task'))
+    if(archived){
+      notice(dialog ? t('Архив · Только чтение','Archive · Read only') : '')
+      if(!dialog) feed.textContent=t('Архив пуст','Archive is empty')
+    } else if(dialog?.state==='idle' && !dialog.can_send) notice(t('Запуск агента недоступен','Agent unavailable'))
+  }
+  let refreshTimer, refreshId=0
+  function schedule(){
+    clearTimeout(refreshTimer)
+    if(!root.hidden && current && (active(current.state) ||
+        ui('list').querySelector('[data-state=queued],[data-state=running],[data-state=pausing],[data-state=paused],[data-state=stopping]')))
+      refreshTimer = setTimeout(refresh,1500)
+  }
+  async function refresh(){
+    const target = current, ticket = ++refreshId
+    try{
+      if(busy || root.hidden || document.hidden) return
+      const {items} = await api({op:'list'})
+      if(ticket!==refreshId || busy || root.hidden || target!==current) return
+      for(const item of items){
+        const badge = document.getElementById('badge-'+item.id)
+        if(badge){
+          badge.dataset.state = item.state
+          badge.textContent = label(item.state,item.has_draft)
+        }
+      }
+      const row = items.find(item=>item.id===target.id)
+      if(!row || row.state===target.state) return
+      const snapshot = await api({op:'get',id:target.id})
+      if(ticket!==refreshId || busy || root.hidden || target!==current || saving || input.value!==target.draft) return
+      if(snapshot.draft_version!==target.draft_version){
+        notice(t('Изменения в другой вкладке. Обновите список.','Changed in another tab. Refresh the list.'))
+        return
+      }
+      const library = root.classList.contains('library')
+      display(snapshot,items)
+      root.classList.toggle('library',library)
+      controls()
+    } catch {
+      if(target===current && !busy) notice(error)
+    } finally {schedule()}
+  }
+  async function load(id,view=archived){
+    const {items} = await api({op:'list',archived:view})
+    const previous = id || sessionStorage.getItem(view?'pavlusha.archive':'pavlusha.dialog')
+    const selected = items.some(item=>item.id===previous) ? previous : items[0]?.id
+    const dialog = selected ? await api({op:'get',id:selected}) : null
+    if(dialog && Boolean(dialog.archived)!==view) throw Error('Dialog moved')
+    archived=view
+    display(dialog,items)
+  }
+  async function navigate(action){
+    if(busy) return
+    busy = true
+    controls()
+    try{
+      await save()
+      await action()
+    } catch (reason) {
+      root.classList.remove('library')
+      if(root.hidden) message(reason.message || error,true)
+      else if(current && current.draft !== input.value) notice(unsaved)
+      else notice(reason.status===409 ? t('Диалог изменён в другой вкладке. Обновите список.','Dialog changed in another tab. Refresh the list.') :
+        reason.status===400 ? t('Проверьте профиль и состояние диалога.','Check profile and dialog state.') : error)
+    } finally {
+      busy=false
+      controls()
+    }
+  }
+  $('open-dialogs').onclick = () => navigate(()=>load(current?.id))
+  ui('refresh').onclick = $('open-dialogs').onclick
+  ui('menu').onclick = () => root.classList.add('library')
+  ui('home').onclick = ui('new').onclick = () => navigate(()=>{
+    root.hidden=true
+    root.dispatchEvent(new CustomEvent("dialogchange",{detail:null}))
+    watch()
+    $('launcher').hidden=false
+    $('task').focus()
+  })
+  $('create-dialog').onclick = () => navigate(async()=>{
+    const fields = values()
+    if(fields.modules === null || !fields.workdir.trim()){
+      message(t('Загрузите профиль и укажите папку.','Load a profile and choose a working directory.'),true)
+      return
+    }
+    const title = prompt(t('Название диалога','Dialog title'),fields.task.trim().replace(/\s+/g,' ').slice(0,60))
+    if(!title?.trim()) return
+    if(title.trim().length>120){
+      message(t('До 120 символов','Use up to 120 characters'),true)
+      return
+    }
+    const request = {op:'create',title:title.trim(),...fields}
+    const key = JSON.stringify(request)
+    if(creation?.key!==key) creation={key,id:crypto.randomUUID().replaceAll('-','')}
+    const result = await api({...request,request_id:creation.id})
+    await load(result.id,false)
+    creation = null
+    $('task').value = ''
+  })
+  ui('compose').onsubmit = event=>{
+    event.preventDefault()
+    if(send.disabled) return
+    navigate(async()=>{
+      const key = current.id+':'+current.draft_version
+      if(pendingSend?.key!==key) pendingSend={key,id:crypto.randomUUID().replaceAll('-','')}
+      await api({op:'send',id:current.id,expected:current.draft_version,request_id:pendingSend.id})
+      await load(current.id)
+      pendingSend = null
+    })
+  }
+  input.onkeydown = event=>{
+    if(event.key==='Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing){
+      event.preventDefault()
+      ui('compose').requestSubmit()
+    }
+  }
+})()
+</script>

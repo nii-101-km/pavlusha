@@ -1,0 +1,89 @@
+<style>
+#tool-view{width:min(580px,94vw);max-height:88dvh;border:1px solid var(--border);border-radius:18px;padding:0;color:var(--ink)}
+#tool-view::backdrop{background:#102e2973}
+#tool-view header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;position:sticky;top:0;background:white;border-bottom:1px solid var(--border)}
+#tool-view p{margin:14px 20px;color:var(--muted);font-size:14px;line-height:1.55}
+#tool-view table{border-collapse:collapse;width:100%;table-layout:fixed;margin-bottom:12px;font-size:13px}
+#tool-view th,#tool-view td{padding:10px 6px;overflow-wrap:anywhere;border-top:1px solid var(--border);text-align:center}
+#tool-view th:first-child{width:46%;text-align:left;padding-left:20px}
+#tool-view tbody th{font-family:monospace;font-weight:500}
+#tool-view td[data-yes=true]{color:var(--accent);font-weight:650}
+#tool-view td[data-yes=false]{color:var(--muted)}
+#preview-tools{margin-top:12px}
+#dlg-chat header{flex-wrap:wrap}
+</style>
+<dialog id="tool-view" aria-labelledby="tools-heading" aria-describedby="tools-help">
+ <header><h2 id="tools-heading"></h2><button id="tools-close" autofocus>×</button></header>
+ <p id="tools-help"></p>
+ <p role="status" id="tools-status"></p>
+ <table hidden id="tools-table">
+  <thead><tr><th id="tools-name"></th><th id="tools-schema"></th><th id="tools-now"></th></tr></thead>
+  <tbody id="tools-rows"></tbody>
+ </table>
+</dialog>
+<script>
+(() => {
+  const view=$('tool-view'), launch=$('preview-tools'), dialog=$('dlg-tools')
+  const ru=$('dialogs').lang==='ru', t=(a,b)=>ru?a:b
+  view.lang=ru?'ru':'en'
+  launch.textContent=t('Проверить инструменты','Preview tools')
+  dialog.textContent=t('Права','Permissions')
+  $('tools-heading').textContent=t('Инструменты профиля','Profile tools')
+  $('tools-close').setAttribute('aria-label',t('Закрыть','Close'))
+  $('tools-name').textContent=t('Действие','Action')
+  $('tools-schema').textContent=t('В схеме модели','In model schema')
+  $('tools-now').textContent=t('Доступно','Available')
+  $('tools-help').textContent=t(
+    'Офлайн-проверка первого запроса в пустой папке. В ходе задачи доступность может меняться. Права операционной системы здесь не проверяются.',
+    'Offline preview of the first request in an empty workspace. Availability may change during a task. This check excludes operating system permissions.')
+  let id=null, ticket=0
+  $('dialogs').addEventListener('dialogchange',event=>{
+    const next=event.detail?.id
+    if(id!==next && view.open) view.close()
+    id=next
+    dialog.disabled=!id
+  })
+  $('config').addEventListener('input',()=>{launch.disabled=!loadedDigest || loadedConfig!==$('config').value.trim()})
+  $('tools-close').onclick=()=>view.close()
+  view.addEventListener('close',()=>{
+    if(view.open) return
+    ticket++
+    $('tools-rows').replaceChildren()
+  })
+  async function show(path,body){
+    const seq=++ticket, status=$('tools-status'), table=$('tools-table'), rows=$('tools-rows')
+    rows.replaceChildren()
+    table.hidden=true
+    status.hidden=false
+    status.textContent=t('Проверка…','Checking…')
+    view.showModal()
+    try{
+      const data=await post(path,body)
+      if(!view.open || seq!==ticket) return
+      if(!data.available){
+        status.textContent=t('Предпросмотр недоступен. Возможно, профиль изменился или содержит неподдерживаемые настройки.',
+          'Preview unavailable. The profile may have changed or contain unsupported settings.')
+        return
+      }
+      if(!data.tools.length){status.textContent=t('Нет действий.','No actions.');return}
+      for(const tool of data.tools){
+        const row=rows.insertRow(), name=document.createElement('th')
+        name.scope='row'
+        name.textContent=tool.name
+        row.append(name)
+        for(const flag of [tool.advertised,tool.available_now]){
+          const cell=row.insertCell()
+          cell.dataset.yes=String(flag)
+          cell.textContent=flag?t('Да','Yes'):t('Нет','No')
+        }
+      }
+      table.hidden=false
+      status.hidden=true
+    }catch{
+      if(seq===ticket) status.textContent=t('Ошибка проверки профиля.','Could not check the profile.')
+    }
+  }
+  launch.onclick=()=>show('/api/permissions',{config:loadedConfig,modules:chosen(),digest:loadedDigest})
+  dialog.onclick=()=>show('/api/dialogs',{op:'permissions',id})
+})()
+</script>

@@ -1,0 +1,213 @@
+<style>
+#task-panel{position:fixed;inset:0 0 0 auto;margin:0;height:100dvh;max-height:100dvh;width:min(390px,100vw);max-width:100vw;border:0;border-left:1px solid var(--border);padding:0;color:var(--ink);background:#fff;box-shadow:-10px 0 45px #14382f15;overflow-y:auto;overscroll-behavior:contain}
+#task-panel::backdrop{background:#102e2944}
+#task-panel header{position:sticky;top:0;display:flex;gap:12px;padding:18px 20px;background:#fff;border-bottom:1px solid var(--border);z-index:1}
+#task-panel header div{min-width:0;flex:1}
+#task-panel h2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#task-panel section{padding:18px 20px;border-bottom:1px solid var(--border)}
+#task-panel h3{margin:0 0 10px;font-size:15px}
+#task-panel small,#task-panel p{color:var(--muted);font-size:13px}
+#task-panel ol{padding:0;margin:0;list-style:none}
+#task-panel li{display:flex;gap:10px;align-items:baseline;padding:7px 0;font-size:14px}
+#task-panel li span{overflow-wrap:anywhere;flex:1;min-width:0}
+#task-panel li small{font-size:12px}
+#task-panel [data-status=ACTIVE] small,#task-panel [data-status=DONE] small,#task-panel [data-status=finished] small{color:var(--accent)}
+#task-panel [data-status=error] small,#task-panel [data-status=BLOCKED] small{color:#962e20}
+#task-panel progress{width:100%;height:9px;accent-color:var(--accent)}
+#task-panel dl{margin:0;font-size:13px;display:grid;grid-template-columns:1fr auto;gap:8px}
+#task-panel dd{margin:0;font-variant-numeric:tabular-nums}
+#task-panel dt{color:var(--muted)}
+#task-files{display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
+#task-files button{text-align:left;overflow-wrap:anywhere;white-space:normal}
+#task-files button[aria-expanded=true]{outline:2px solid var(--accent)}
+#task-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:46dvh;overflow:auto;font-size:13px}
+#task-preview img{max-width:100%;display:block;margin-top:12px}
+#task-panel .notice{margin:16px 20px}
+@media(min-width:1180px){#dialogs.task-visible{margin-right:390px}}
+@media(max-width:720px){#dlg-chat header{flex-wrap:wrap}#dlg-chat header div{min-width:calc(100% - 112px)}}
+</style>
+<dialog id="task-panel" aria-labelledby="task-heading">
+ <header><div><small id="task-label"></small><h2 id="task-heading"></h2></div><button id="task-close">×</button></header>
+ <p id="task-notice" class="notice" role="status" hidden></p>
+ <div id="task-body" hidden>
+  <section><h3 id="task-context"></h3><dl id="task-counts"></dl><progress id="task-meter" hidden></progress></section>
+  <section><h3 id="task-plan-title"></h3><p id="task-no-plan"></p><ol id="task-plan"></ol></section>
+  <section id="task-output" hidden><h3 id="task-files-title"></h3><div id="task-files"></div>
+   <div id="task-preview" aria-live="polite"></div></section>
+  <section><h3 id="task-actions-title"></h3><p id="task-empty"></p><ol id="task-actions"></ol></section>
+ </div>
+</dialog>
+<script>
+(() => {
+  const panel=$('task-panel'), open=$('dlg-task'), root=$('dialogs')
+  const ru=root.lang==='ru', t=(a,b)=>ru?a:b
+  const wide=matchMedia('(min-width:1180px)')
+  const status={
+    ACTIVE:t('В работе','Active'),PLANNED:t('В плане','Planned'),BLOCKED:t('Блокировка','Blocked'),
+    DONE:t('Готово','Done'),SUPERSEDED:t('Заменено','Superseded'),
+    error:t('Ошибка','Error'),finished:t('Завершено','Finished'),
+    question:t('Вопрос','Question'),completed:t('Выполнено','Completed')
+  }
+  panel.lang=root.lang
+  open.textContent=$('task-label').textContent=t('Задача','Task')
+  $('task-close').setAttribute('aria-label',t('Закрыть панель задачи','Close task panel'))
+  $('task-context').textContent=t('Последний запрос','Last request')
+  $('task-meter').setAttribute('aria-label',t('Входные токены относительно окна контекста','Input tokens relative to context size'))
+  $('task-plan-title').textContent=t('План','Plan')
+  $('task-actions-title').textContent=t('Журнал действий','Action log')
+  $('task-empty').textContent=t('Подтверждённых действий пока нет.','No committed actions yet.')
+  const number=n=>Number.isSafeInteger(n)&&n>=0?n.toLocaleString(panel.lang):'—'
+  function node(tag,text){
+    const element=document.createElement(tag)
+    element.textContent=text
+    return element
+  }
+  function showMessage(text){
+    $('task-body').hidden=true
+    $('task-notice').hidden=false
+    $('task-notice').textContent=text
+  }
+  $('task-files-title').textContent=t('Файлы','Files')
+  const files=$('task-files'), preview=$('task-preview')
+  let selected=null, fileKey='', request=0
+  function clearPreview(){
+    request++
+    selected?.setAttribute('aria-expanded','false')
+    selected=null
+    preview.replaceChildren()
+  }
+  async function viewFile(item,button){
+    const close=button===selected
+    clearPreview()
+    if(close) return
+    selected=button
+    button.setAttribute('aria-expanded','true')
+    const seq=request
+    preview.textContent=t('Загрузка…','Loading…')
+    try{
+      const data=await post('/api/dialogs',{op:'attachment',id:target.id,run_id:target.run_id,attachment_id:item.id})
+      if(seq!==request || !panel.open) return
+      if(data.kind==='text'){
+        const pre=node('pre',data.text)
+        pre.tabIndex=0
+        preview.replaceChildren(pre)
+      }else if(data.kind==='image'){
+        const img=document.createElement('img')
+        img.alt=item.name
+        img.src='data:image/png;base64,'+data.png_base64
+        preview.replaceChildren(img)
+      }else throw Error()
+    }catch{
+      if(seq===request) preview.textContent=t('Файл изменился или просмотр недоступен.','File changed or preview unavailable.')
+    }
+  }
+  function renderFiles(items=[]){
+    const key=JSON.stringify(items)
+    if(key===fileKey) return
+    fileKey=key
+    clearPreview()
+    files.replaceChildren()
+    $('task-output').hidden=!items.length
+    for(const item of items){
+      const button=node('button',item.name)
+      button.setAttribute('aria-expanded','false')
+      button.setAttribute('aria-controls','task-preview')
+      button.onclick=()=>viewFile(item,button)
+      files.append(button)
+    }
+  }
+  function render(data){
+    renderFiles(data.files)
+    const {plan,actions,usage}=data
+    const counts=$('task-counts')
+    counts.replaceChildren()
+    for(const [name,value] of [
+      [t('Входные токены','Input tokens'),usage.prompt_tokens],
+      [t('Выходные токены','Output tokens'),usage.completion_tokens],
+      [t('Окно контекста','Context window'),usage.capacity],
+      [t('Сжатий за запуск','Compactions this run'),data.compactions]
+    ]) counts.append(node('dt',name),node('dd',number(value)))
+    const meter=$('task-meter')
+    meter.hidden=!(usage.capacity>0 && Number.isSafeInteger(usage.prompt_tokens))
+    if(!meter.hidden){meter.max=usage.capacity;meter.value=usage.prompt_tokens}
+    $('task-no-plan').hidden=!!plan?.length
+    $('task-no-plan').textContent=plan===null?t('Модуль планирования отключён.','Planning module disabled.'):
+      t('План ещё не составлен.','No plan yet.')
+    $('task-empty').hidden=!!actions.length
+    for(const [id,items] of [['task-plan',plan||[]],['task-actions',actions]]){
+      const list=$(id)
+      list.replaceChildren()
+      for(const item of items){
+        const row=document.createElement('li')
+        row.dataset.status=item.status
+        const work=id==='task-plan'
+        row.append(node('small',work?item.id:'#'+item.turn),node('span',work?item.objective:item.name),
+                   node('small',status[item.status]||'—'))
+        list.append(row)
+      }
+    }
+    $('task-body').hidden=false
+    $('task-notice').hidden=true
+  }
+  let target=null, ticket=0, timer, last=''
+  function reset(){
+    clearTimeout(timer)
+    ticket++
+    renderFiles([])
+    last=''
+    for(const id of ['task-plan','task-actions','task-counts']) $(id).replaceChildren()
+    panel.scrollTop=0
+  }
+  async function update(){
+    const token=++ticket, run=target?.run_id
+    if(!panel.open || !run) return
+    try{
+      if(document.hidden) return
+      const data=await post('/api/dialogs',{op:'task',id:target.id,run_id:run})
+      if(token!==ticket || !panel.open || data.run_id!==run) return
+      const key=JSON.stringify(data)
+      if(key===last) return
+      if(data.available) render(data)
+      else showMessage(t('Для этого запуска пока нет данных.','No data for this run yet.'))
+      last=key
+    } catch {
+      if(token===ticket){
+        last=''
+        showMessage(t('Не удалось загрузить данные задачи.','Could not load task details.'))
+      }
+    } finally {
+      if(token===ticket && panel.open && ['running','queued','pausing','paused','stopping'].includes(target?.state))
+        timer=setTimeout(update,1500)
+    }
+  }
+  function sync(){
+    reset()
+    open.disabled=!target?.run_id
+    if(!target?.run_id){panel.close();return}
+    $('task-heading').textContent=target.title
+    showMessage(t('Загрузка…','Loading…'))
+    if(panel.open) update()
+  }
+  root.addEventListener('dialogchange',event=>{
+    target=event.detail
+    sync()
+  })
+  open.onclick=()=>{
+    if(panel.open){panel.close();return}
+    if(wide.matches) panel.show()
+    else panel.showModal()
+    open.setAttribute('aria-expanded','true')
+    root.classList.add('task-visible')
+    sync()
+  }
+  panel.onclose=()=>{
+    reset()
+    root.classList.remove('task-visible')
+    open.setAttribute('aria-expanded','false')
+    if(!root.hidden && !open.disabled) open.focus()
+  }
+  $('task-close').onclick=()=>panel.close()
+  wide.addEventListener('change',()=>{if(panel.open && panel.matches(':modal')===wide.matches) panel.close()})
+  panel.addEventListener('keydown',e=>{if(e.key==='Escape') panel.close()})
+})()
+</script>

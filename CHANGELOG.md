@@ -1,3 +1,13 @@
+# Pavlusha 0.16.0
+
+## Local web interface
+
+- Create dialogs, keep drafts and history, answer questions, rename and archive conversations.
+- Follow streaming output, pause to clarify a task, resume it or request a stop. A single worker handles the queue.
+- Open the task panel to review plans, committed actions, token counts and previews of supported files written by the latest run.
+- Check first-turn tool availability offline before starting a task. Open read-only memory views for scopes explicitly granted to the launcher.
+- Terminal launch and the PavCore 0.1.0 dependency remain unchanged.
+
 # Pavlusha 0.15.0
 
 ## Changes

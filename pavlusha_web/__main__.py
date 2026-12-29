@@ -1,9 +1,12 @@
-"""Local web launcher; agent execution remains in a native terminal."""
+"""Local dialogs and terminal launcher."""
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
+import sqlite3
+from contextlib import ExitStack
 import subprocess
 import sys
 import threading
@@ -13,13 +16,25 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from pavlusha.loader import BUILTIN_MODULES
+from pavlusha.services.signals import termination_signals
+from .dialogs import Dialogs
+from .permission_view import preview_snapshot
+from .dialog_store import Conflict
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGE = (Path(__file__).parent / "index.html").read_text(encoding="utf-8")
+PAGE = Path(__file__).with_name("index.html").read_text(encoding="utf-8").replace(
+    "<!--MEMORY-->", Path(__file__).with_name("memory.html").read_text(encoding="utf-8")
+).replace(
+    "<!--DIALOGS-->",
+    "".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
+            for name in ("dialogs.html", "task_panel.html", "permissions.html")),
+)
 
 
 class Launcher:
-    def __init__(self, data_dir, terminal="gnome-terminal", config_dirs=None):
+    def __init__(self, data_dir, terminal="gnome-terminal", config_dirs=None, *, memory_view=None):
+        self.dialogs = None
+        self.memory_view = memory_view
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.templates = self.data_dir / "templates"
         self.sessions = self.data_dir / "sessions"
@@ -78,11 +93,15 @@ class Launcher:
         return profiles
 
     def module_catalog(self, config_path):
+        return self.module_snapshot(config_path)["modules"]
+
+    def module_snapshot(self, config_path):
         if not isinstance(config_path, (str, Path)) or not Path(config_path).expanduser().is_absolute():
             raise ValueError("Expected an absolute configuration path")
         path = Path(config_path).expanduser().resolve()
         try:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            profile = path.read_bytes()
+            config = json.loads(profile.decode("utf-8"))
             entries = config["modules"]
             if not isinstance(entries, list) or not all(
                 isinstance(e, dict) and isinstance(e.get("factory"), str) for e in entries
@@ -94,7 +113,8 @@ class Launcher:
         if len(set(configured)) != len(configured):
             raise ValueError("Duplicate module in configuration")
         catalog = dict.fromkeys([*configured, *BUILTIN_MODULES])
-        return [dict(factory=name, enabled=name in configured) for name in catalog]
+        return dict(modules=[dict(factory=name, enabled=name in configured) for name in catalog],
+                    digest=hashlib.sha256(profile).hexdigest())
 
     def list_templates(self):
         results = []
@@ -180,13 +200,7 @@ class Launcher:
             "modules": modules,
         }
 
-    def launch(self, data):
-        values = self.validate(data)
-        session = self.sessions / uuid.uuid4().hex
-        work = Path(values["workdir"])
-        if self.data_dir.is_relative_to(work) or work.is_relative_to(self.data_dir):
-            raise ValueError("The working directory and session directory must be separate.")
-        # Terminal stays open after completion; the wrapper is fixed code, arguments are never shell-interpolated.
+    def prepare_config(self, values, session):
         config_path = values["config"]
         if values["modules"] is not None:
             original = Path(config_path)
@@ -207,6 +221,16 @@ class Launcher:
             with open(config_path, "x", encoding="utf-8") as output:
                 os.chmod(config_path, 0o600)
                 json.dump(config, output, ensure_ascii=False, indent=2)
+        return config_path
+
+    def launch(self, data):
+        values = self.validate(data)
+        session = self.sessions / uuid.uuid4().hex
+        work = Path(values["workdir"])
+        if self.data_dir.is_relative_to(work) or work.is_relative_to(self.data_dir):
+            raise ValueError("The working directory and session directory must be separate.")
+        # Terminal stays open after completion; the wrapper is fixed code, arguments are never shell-interpolated.
+        config_path = self.prepare_config(values, session)
         command = [
             self.terminal,
             "--title=Pavlusha",
@@ -288,10 +312,28 @@ def make_handler(app, token):
                 data = json.loads(self.rfile.read(length))
                 if not isinstance(data, dict):
                     raise ValueError("Invalid request.")
-                if self.path == "/api/templates":
+                if self.path == "/api/dialogs" and app.dialogs is not None:
+                    try:
+                        result = app.dialogs.query(data)
+                    except Conflict:
+                        return self.reply(409, {"error": "Dialog changed in another tab."})
+                    except (ValueError, OSError, sqlite3.Error):
+                        return self.reply(400, {"error": "Check the profile, working directory and dialog state."})
+                elif self.path == "/api/memory":
+                    if app.memory_view is None:
+                        return self.reply(403, {"error": "Memory unavailable."})
+                    try:
+                        result = app.memory_view.query(data)
+                    except (ValueError, KeyError, OSError):
+                        return self.reply(400, {"error": "Memory request failed."})
+                elif self.path == "/api/templates":
                     result = app.save_template(data)
                 elif self.path == "/api/modules":
-                    result = {"modules": app.module_catalog(data.get("config", ""))}
+                    result = app.module_snapshot(data.get("config", ""))
+                elif self.path == "/api/permissions":
+                    if set(data) != {"config", "modules", "digest"}:
+                        return self.reply(400, {"error": "Invalid preview request."})
+                    result = preview_snapshot(**data)
                 elif self.path == "/api/launch":
                     result = app.launch(data)
                 else:
@@ -308,8 +350,35 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data-dir", default="~/.local/share/pavlusha-web")
     parser.add_argument("--terminal", default="gnome-terminal")
+    parser.add_argument("--memory-dir", type=Path, help="Trusted existing private memory directory")
+    parser.add_argument("--memory-scope", help="Grant read access to a single individual scope")
+    parser.add_argument("--memory-global", action="store_true", help="Grant read access to global notes")
     args = parser.parse_args()
+    if (args.memory_dir is not None) != (args.memory_scope is not None or args.memory_global):
+        parser.error("Use --memory-dir with --memory-scope and/or --memory-global")
+    with termination_signals(), ExitStack() as stack:
+        serve(args, stack)
+
+
+def serve(args, stack):
     app = Launcher(args.data_dir, args.terminal)
+    if args.memory_dir is not None:
+        from pavlusha.services.memory_store import MemoryStore
+        from pavlusha_web.memory_view import MemoryView
+
+        try:
+            store = MemoryStore(args.memory_dir.expanduser(), read_only=True)
+            stack.callback(store.close)
+            scopes = {}
+            if args.memory_scope is not None:
+                scopes["individual"] = store.scope(args.memory_scope)
+            if args.memory_global:
+                scopes["global"] = store.scope("global")
+            app.memory_view = MemoryView(scopes)
+        except (ValueError, OSError, sqlite3.Error):
+            raise SystemExit("Cannot open requested memory scopes for reading.") from None
+    app.dialogs = Dialogs(app)
+    stack.callback(app.dialogs.close)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app, secrets.token_urlsafe(32)))
     print(f"Павлуша: http://127.0.0.1:{server.server_port}/", flush=True)
     try:

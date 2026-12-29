@@ -1,4 +1,4 @@
-# Pavlusha 0.15.0
+# Pavlusha 0.16.0
 
 **English** · [Русский](README.ru.md)
 
@@ -18,9 +18,9 @@ from the terminal or use the [web launcher](#local-web-launcher).
 You need Python 3.10+, Linux, Bubblewrap with user namespaces enabled, and
 a model server that supports structured responses.
 
-Download both wheels from the [0.15.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.15.0).
+Download both wheels from the [0.16.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.16.0).
 In an active virtual environment, run
-`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.15.0-py3-none-any.whl`.
+`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.16.0-py3-none-any.whl`.
 Use `pavlusha` in place of `./run-pavlusha.sh` in the examples.
 
 Place [PavCore 0.1.0](https://github.com/nii-101-km/pavcore) and Pavlusha
@@ -80,6 +80,86 @@ Templates, generated configurations, and sessions live in
 `~/.local/share/pavlusha-web` by default. Set `--data-dir` to change it.
 Keep it outside the workspace. The launcher listens on loopback only.
 Use it on a trusted machine and keep the port private.
+
+### Browser dialogs
+
+Load a trusted configuration, select modules and enter an existing working
+directory. **Create dialog** saves the task as a draft. Review it and select
+**Send** or press Ctrl+Enter. **Dialogs** reopens the history. You can still
+launch a task in a separate terminal.
+
+The launcher processes browser tasks one at a time. An answer to an agent
+question resumes its session. After completion, sending another message starts
+a new task without copying previous messages into the model context. Closing
+the browser tab leaves the task running. If the result is uncertain, check the
+workspace before starting another task. The launcher never retries it automatically.
+
+Open **•••** in a dialog to rename it or choose **Archive**. Archived dialogs
+are read-only. Open **Archive** in the sidebar and select **Restore** to bring
+back a dialog with its history and draft. Archiving keeps the data on disk.
+A running or queued task, an unanswered question or an uncertain result
+blocks archiving.
+
+Use **Preview tools** after loading a configuration or **Permissions** in
+a dialog to check the selected modules offline. The table shows which
+actions appear in the model schema and which are available on the first
+turn in an empty workspace. This includes the profile's `tool_allowlist`.
+Availability can change during a run. The preview does not test OS permissions
+or start a model. Changed profiles, managed servers, external modules and
+unsupported configurations show an unavailable preview.
+
+Open **Task** in a dialog to see the latest run. It shows the first 100
+plan items when `project_state` is enabled, the last 100 committed actions,
+context compactions and token counts for the last reported request. A dash
+means the count is unavailable. The context bar compares input tokens with
+the configured capacity. It does not measure KV cache reuse.
+
+Private snapshots under `task_panel/` in the launcher data directory include
+plan objectives, action names, statuses and counters. Objectives may contain
+project details. The panel omits raw prompts, reasoning, tool arguments and
+tool output. Older runs without a snapshot have no panel data.
+
+Under **Task → Files**, select a file to preview it. The private snapshot
+keeps relative names, IDs and SHA-256 revisions for up to 20 recent outputs
+from direct `write_file`, `replace_text` and `drawio_export` actions.
+The launcher reads the file on demand and rejects changed files and links.
+On supported POSIX systems it displays plain UTF-8 text (TXT, MD, CSV, TSV,
+JSON up to 128 KiB) and static PNG, JPEG or WebP thumbnails (sources up to
+4 MiB and 8 megapixels). Shell outputs are not indexed.
+
+Choose **Pause** and wait for **Paused**. A tool already executing may finish
+first. Enter a clarification in its own field and press **Clarify and resume**,
+or leave it blank to continue the same task. The next-task draft is separate.
+Unsent clarifications are held in the tab until reload. A paused task keeps
+the worker occupied. Resume or stop it to let queued tasks run.
+
+For supported responses, a temporary preview shows up to 4,000 characters
+of the final summary while the model generates it. Providers that do not
+stream a recognizable finish summary show only the completed result.
+The preview can change or disappear. Only the committed answer enters history.
+
+**Remove from queue** cancels a task before it starts. If it has already
+started, review its current state and choose **Stop** separately. Stopping is
+cooperative. Previously completed actions remain in effect. Wait for **Stopped**
+before starting a new task. **Check result** means the last action could not be
+verified. Inspect the workspace and session before continuing in a new dialog.
+
+The private `dialogs/dialogs.db` under the launcher data directory contains
+plaintext messages, drafts, paths and module names. Keep this directory private.
+Only run one launcher per data directory.
+
+### Browse memory
+
+Access is off by default. To browse notes, start the launcher with
+`pavlusha-web --memory-dir "/path/to/private-directory" --memory-scope project-a`.
+Use the existing directory containing `pavlusha-memory.sqlite3` and the
+profile’s individual scope. Add `--memory-global` to allow global notes too.
+Open **Memory** to search titles and content, browse child notes and view sources.
+
+SQLite opens in read-only mode. Access is fixed for the launcher’s lifetime.
+Changing the selected profile does not change the visible notes. Any local
+client able to load this launcher can obtain its token. Enable memory only
+on a trusted single-user machine and keep the database outside agent workspaces.
 
 ## JSON configuration
 

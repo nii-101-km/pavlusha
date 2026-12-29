@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pavlusha"
-version = "0.15.0"
+version = "0.16.0"
 requires-python = ">=3.10"
 dependencies = ["pavcore==0.1.0", "tree-sitter>=0.25,<0.26", "tree-sitter-python>=0.25,<0.26", "Pillow>=10"]
 license = "MIT"
@@ -26,7 +26,7 @@ browser = ["websocket-client>=1.8,<2"]
 
 [tool.setuptools.package-data]
 "pavlusha.backends.bubblewrap" = ["gui_browser.sh"]
-"pavlusha_web" = ["index.html"]
+"pavlusha_web" = ["index.html", "memory.html", "dialogs.html", "task_panel.html", "permissions.html"]
 
 [tool.setuptools.data-files]
 "share/pavlusha/examples" = [

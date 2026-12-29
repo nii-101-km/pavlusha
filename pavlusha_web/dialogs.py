@@ -1,0 +1,449 @@
+"""Authenticated launcher commands. One worker process owns each active turn."""
+import hashlib
+import inspect
+import json
+import logging
+import multiprocessing
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from pavcore import Cancelled
+from pavcore.model_backend import WorkerStreamInterrupted
+
+from .permission_view import preview_snapshot
+from .attachment_view import preview_attachment
+from .dialog_store import DialogStore
+from .task_panel import TaskPanelCollector, TaskPanelStore, unavailable_snapshot
+from .dialog_live import LiveOutput, PauseController, PauseSignals, MAX_CLARIFICATION
+
+
+def _cancel_result(journal, session, cancel_event):
+    """Only acknowledge cooperative cancellation at a durable safe boundary."""
+    if not cancel_event.is_set() or not journal.confirmed_boundary(
+        session.session_id, session.committed_turn_id
+    ):
+        return "pending", ""
+    if journal.finished:
+        return "done", journal.finished
+    if journal.question:
+        return "question", journal.question
+    return "stopped", ""
+
+
+def _worker(*args):
+    from pavlusha.services.signals import termination_signals
+    with termination_signals():
+        _turn(*args)
+
+
+def _turn(channel, profile, work, directory, original, message, resume, cancel_event, signals, run_id):
+    from pavlusha.assembly_config import load_assembly
+    from pavlusha.services.signals import PauseExit
+
+    def emit(kind, value):
+        channel.send_bytes(json.dumps([kind, value]).encode())
+
+    output = LiveOutput(lambda text: emit("preview", text))
+    controller = PauseController(signals, cancel_event, lambda: emit("paused", ""))
+    collector = TaskPanelCollector(run_id)
+
+    def publish_panel():
+        try:
+            emit("task_panel", collector.snapshot(agent))
+        except Exception:
+            logging.warning("Task panel snapshot unavailable")
+
+    def on_event(kind, data):
+        if collector.handle(kind, data, agent):
+            publish_panel()
+        return output(kind, data)
+
+    state, text = "error", ""
+    try:
+        model, options, plan, key, _ = load_assembly(profile, work)
+        options["request_trace"] = False
+        state = "pending"
+        with plan.assemble(model, work, directory, original, resume=resume,
+                           api_key=os.getenv(key, ""), api_key_env=key, **options) as agent:
+            publish_panel()
+            journal = agent.modules["journal"]
+            if resume and not journal.question:
+                raise ValueError("No outstanding question")
+            if cancel_event.is_set() and not resume:
+                # The first chat has not even entered the kernel yet.
+                state = "stopped"
+            else:
+                try:
+                    agent.session.pause_controller = controller
+                    agent.chat(message, on_event=on_event, should_cancel=cancel_event.is_set)
+                except (Cancelled, WorkerStreamInterrupted, PauseExit):
+                    state, text = _cancel_result(journal, agent.session, cancel_event)
+                else:
+                    if journal.question:
+                        state, text = "question", journal.question
+                    elif journal.finished:
+                        state, text = "done", journal.finished
+    except Exception:
+        if state != "error":
+            state, text = "pending", ""
+    channel.send_bytes(json.dumps([state, text], ensure_ascii=False).encode())
+    channel.close()
+
+
+def run_agent(profile, work, directory, original, message, resume, *, closing, cancel_event, control):
+    ctx = multiprocessing.get_context("spawn")
+    reader, writer = ctx.Pipe(duplex=False)
+    with reader, writer:
+        child = ctx.Process(target=_worker, args=(writer, profile, work, directory, original, message, resume, cancel_event, control.signals, control.run))
+        child.start()
+        writer.close()
+        try:
+            while True:
+                if closing.is_set():
+                    child.terminate()
+                    return "pending", ""
+                if not reader.poll(0.1):
+                    continue
+                result = json.loads(reader.recv_bytes())
+                if result[0] == "preview":
+                    control.update(result[1])
+                elif result[0] == "paused":
+                    control.mark_paused()
+                elif result[0] == "task_panel":
+                    control.task_panel(result[1])
+                else:
+                    break
+        finally:
+            child.join()
+            code = child.exitcode
+            child.close()
+        if code != 0:
+            return "pending", ""
+        if isinstance(result, list) and len(result) == 2 and result[0] in ("done", "question", "pending", "error", "stopped") and isinstance(result[1], str):
+            return result
+        return "pending", ""
+
+
+class _RunControl:
+    def __init__(self, service, key, run, cancel_event):
+        self.service, self.key, self.run = service, key, run
+        self.signals = PauseSignals(multiprocessing.get_context("spawn"))
+        self.controller = PauseController(self.signals, cancel_event, self.mark_paused)
+        self.live_callback = LiveOutput(self.update, interval=0)
+        self.epoch = self.seq = 0
+        self.preview = ""
+
+    def update(self, text):
+        with self.service.lock:
+            if self.service.active.get(self.key) != "running":
+                text = ""
+            if text != self.preview:
+                self.preview = text
+                self.seq += 1
+
+    def task_panel(self, value):
+        # Only the parent owns the run-to-file mapping.
+        if not self.service._task_panel_store.save(self.run, value):
+            logging.warning("Task panel snapshot could not be saved")
+
+    def mark_paused(self):
+        with self.service.lock:
+            if (self.service._active_run.get(self.key) == self.run
+                    and self.service.active.get(self.key) == "pausing"):
+                self.service.active[self.key] = "paused"
+                self.update("")
+
+
+class Dialogs:
+    def __init__(self, launcher, runner=run_agent):
+        self.launcher = launcher
+        self.store = DialogStore(launcher.data_dir / "dialogs")
+        self._task_panel_store = TaskPanelStore(launcher.data_dir / "task_panel")
+        self.closing = threading.Event()
+        self._default_runner = runner is run_agent
+        if self._default_runner:
+            from functools import partial
+            runner = partial(run_agent, closing=self.closing)
+        self.runner = runner
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dialog")
+        self.lock = threading.RLock()
+        self.active = {}
+        self._active_run = {}
+        self._cancel_events = {}
+        self._controls = {}
+        self.closed = False
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.closing.set()
+            for event in self._cancel_events.values():
+                event.set()
+        self.pool.shutdown(wait=True)
+        self.store.close()
+
+    def _settings(self, data):
+        values = self.launcher.validate(data, require_task=False)
+        values.pop("task")
+        work = Path(values["workdir"])
+        root = self.launcher.data_dir
+        if not work.is_dir() or root.is_relative_to(work) or work.is_relative_to(root):
+            raise ValueError("Invalid working directory")
+        values["digest"] = hashlib.sha256(Path(values["config"]).read_bytes()).hexdigest()
+        return values
+
+    def _status(self, row):
+        if row["state"] == "running":
+            row["state"] = self.active.get(row["id"], "pending")
+        return row
+
+    def _stop(self, data):
+        if set(data) - {"epoch"} != {"op", "id", "run_id", "expected_state"}:
+            raise ValueError("Invalid dialog request")
+        if type(data.get("epoch", 0)) is not int:
+            raise ValueError("Invalid dialog request")
+        key, run_id, expected = data["id"], data["run_id"], data["expected_state"]
+        if type(key) is not str or len(key) != 32 or any(c not in "0123456789abcdef" for c in key):
+            raise ValueError("invalid id")
+        if type(run_id) is not str or len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id):
+            raise ValueError("invalid run_id")
+        if type(expected) is not str or expected not in ("queued", "running", "pausing", "paused"):
+            raise ValueError("invalid expected_state")
+        row = self.store.get(key)  # raises for unknown id
+        if row["run_id"] != run_id:
+            raise ValueError("run does not match dialog")
+        current = None
+        ctrl = self._controls.get(run_id)
+        if ctrl and ctrl.epoch != data.get("epoch", 0):
+            raise ValueError("Stale stop request")
+        if self._active_run.get(key) == run_id:
+            current = self.active.get(key)
+        elif row["state"] in ("cancelled", "stopped"):
+            current = row["state"]
+        # Idempotent repeats
+        if current == "stopping":
+            if expected in ("running", "pausing", "paused"):
+                return {"state": "stopping"}
+            raise ValueError("stale stop")
+        if current == "cancelled":
+            if expected == "queued":
+                return {"state": "cancelled"}
+            raise ValueError("stale stop")
+        if current == "stopped":
+            if expected in ("running", "pausing", "paused"):
+                return {"state": "stopped"}
+            raise ValueError("stale stop")
+        if current == "queued":
+            if expected != "queued":
+                raise ValueError("stale stop")
+            self.store.finish(key, run_id, "", "cancelled")
+            self.active.pop(key, None)
+            self._active_run.pop(key, None)
+            self._cancel_events.pop(run_id, None)
+            return {"state": "cancelled"}
+        if current in ("running", "pausing", "paused"):
+            if expected != current:
+                raise ValueError("stale stop")
+            self.active[key] = "stopping"
+            self._controls[run_id].update("")
+            self._cancel_events[run_id].set()
+            return {"state": "stopping"}
+        raise ValueError("stale stop")
+
+    def _live(self, data):
+        if set(data) != {"op", "id", "run_id"}:
+            raise ValueError("Invalid live request")
+        key, run = data["id"], data["run_id"]
+        if type(key) is not str or type(run) is not str:
+            raise ValueError("Invalid identifiers")
+        if self._active_run.get(key) == run and run in self._controls:
+            ctrl = self._controls[run]
+            return dict(run_id=run, state=self.active[key], epoch=ctrl.epoch,
+                        seq=ctrl.seq, preview=ctrl.preview)
+        row = self._status(self.store.get(key))
+        return dict(run_id=row["run_id"], state=row["state"], epoch=0, seq=0, preview="")
+
+    def _change_pause(self, data):
+        resume = data["op"] == "resume"
+        keys = {"op", "id", "run_id", "epoch"}
+        if resume:
+            keys.add("text")
+        if set(data) != keys:
+            raise ValueError("Invalid pause request")
+        key, run, epoch = data["id"], data["run_id"], data["epoch"]
+        if type(key) is not str or type(run) is not str or type(epoch) is not int:
+            raise ValueError("Invalid pause identifiers")
+        ctrl = self._controls.get(run)
+        expected = "paused" if resume else "running"
+        if (ctrl is None or self._active_run.get(key) != run or self.active.get(key) != expected
+                or epoch != ctrl.epoch):
+            raise ValueError("Stale pause request")
+        if resume:
+            text = data["text"]
+            if type(text) is not str or len(text) > MAX_CLARIFICATION:
+                raise ValueError("Invalid clarification")
+            encoded = text.encode()
+            if text.strip():
+                self.store.add_clarification(key, run, text)
+            ctrl.signals.resume(encoded)
+            self.active[key] = "running"
+        else:
+            ctrl.epoch += 1
+            self.active[key] = "pausing"
+            ctrl.update("")
+            ctrl.signals.requested.set()
+        return dict(state=self.active[key], epoch=ctrl.epoch)
+
+    def _task(self, data):
+        preview = data["op"] == "attachment"
+        fields = {"op", "id", "run_id"}
+        if preview:
+            fields.add("attachment_id")
+        if set(data) != fields:
+            raise ValueError("Invalid task request")
+        key, run_id = data["id"], data["run_id"]
+        for v in (key, run_id):
+            if type(v) is not str or len(v) != 32 or any(c not in "0123456789abcdef" for c in v):
+                raise ValueError("invalid id")
+        row = self.store.get(key)
+        if row["run_id"] != run_id:
+            raise ValueError("run does not match dialog")
+        loaded = self._task_panel_store.load(run_id)
+        snapshot = loaded or unavailable_snapshot(run_id)
+        outputs = snapshot.pop("outputs", [])
+        if preview:
+            for item in outputs:
+                if item["id"] == data["attachment_id"]:
+                    return Path(row["settings"]["workdir"]), item
+            raise ValueError("Attachment unavailable")
+        if outputs:
+            snapshot["files"] = [dict(id=o["id"], name=o["path"]) for o in outputs]
+        return snapshot
+
+    def query(self, data):
+        if not isinstance(data, dict):
+            raise ValueError("Invalid dialog request")
+        if data.get("op") == "permissions" and set(data) == {"op", "id"}:
+            with self.lock:
+                if self.closed:
+                    raise ValueError("Closed")
+                settings = self.store.get(data["id"])["settings"]
+            return preview_snapshot(settings["config"], settings["modules"], settings["digest"])
+        if data.get("op") == "attachment":
+            with self.lock:
+                if self.closed:
+                    raise ValueError("Closed")
+                root, item = self._task(data)
+            preview = preview_attachment(root, item["path"], revision=item["revision"])
+            if preview is None:
+                raise ValueError("Attachment unavailable")
+            with self.lock:
+                if self.closed or self._task(data) != (root, item):
+                    raise ValueError("Attachment unavailable")
+            return preview
+        with self.lock:
+            if self.closed:
+                raise ValueError("Closed")
+            op = data.get("op")
+            keys = set(data) - {"op"}
+            if op == "list" and keys <= {"archived"}:
+                rows = self.store.list_dialogs(archived=data.get("archived", False))
+                return {"items": [self._status(r) for r in rows]}
+            if op == "create" and keys == {"title","config","modules","task","workdir","request_id"}:
+                row = self.store.create(data["title"], self._settings(data), data["request_id"], draft=data["task"])
+                return {"id": row["id"]}
+            if op in ("pause", "resume"):
+                return self._change_pause(data)
+            if op == "live":
+                return self._live(data)
+            if op == "task":
+                return self._task(data)
+            if op == "stop":
+                return self._stop(data)
+            key = data.get("id")
+            if op == "rename" and keys == {"id", "title", "expected"}:
+                row = self.store.rename(key, data["title"], data["expected"])
+                return {"id": key, "meta_version": row["meta_version"]}
+            if op == "archive" and keys == {"id", "archived", "expected"}:
+                row = self.store.set_archived(key, data["archived"], data["expected"])
+                return {"id": key, "meta_version": row["meta_version"]}
+            if op == "get" and keys == {"id"}:
+                row = self._status(self.store.get(key))
+                row["settings"].pop("digest")
+                ctrl = self._controls.get(row["run_id"])
+                row["epoch"] = ctrl.epoch if ctrl else 0
+                row["can_send"] = not row["archived"] and row["state"] in ("idle", "done", "question", "cancelled", "stopped")
+                return row
+            if op == "draft" and keys == {"id","expected","text"}:
+                return {"draft_version": self.store.save_draft(key, data["text"], data["expected"])}
+            if op == "send" and keys == {"id","expected","request_id"}:
+                settings = self.store.get(key)["settings"]
+                if self._settings(settings) != settings:
+                    raise ValueError("Profile changed")
+                run, started = self.store.begin(key, data["request_id"], data["expected"])
+                if started:
+                    self.active[key] = "queued"
+                    self._active_run[key] = run
+                    self.pool.submit(self._execute, key, run, settings)
+                return {"run_id": run, "started": started}
+            raise ValueError("Invalid dialog request")
+
+    def _execute(self, key, run, settings):
+        with self.lock:
+            if self._active_run.get(key) != run or self.active.get(key) != "queued":
+                return
+            if self.closed:
+                self.store.finish(key, run, "", "error")
+                self.active.pop(key, None)
+                self._active_run.pop(key, None)
+                return
+            try:
+                cancel_event = (multiprocessing.get_context("spawn").Event()
+                                if self._default_runner else threading.Event())
+                ctrl = _RunControl(self, key, run, cancel_event)
+            except (OSError, RuntimeError):
+                self.store.finish(key, run, "", "error")
+                self.active.pop(key, None)
+                self._active_run.pop(key, None)
+                return
+            self.active[key] = "running"
+            self._cancel_events[run] = cancel_event
+            self._controls[run] = ctrl
+        state, text = "error", ""
+        try:
+            session, original, message = self.store.session(key, run)
+            if self._settings(settings) != settings:
+                raise ValueError("Profile changed")
+            profile = self.launcher.prepare_config(settings, self.launcher.sessions / run)
+            state = "pending"
+            if self._default_runner:
+                options = dict(cancel_event=cancel_event, control=ctrl)
+            else:
+                options = dict(cancel_event=cancel_event, pause_controller=ctrl.controller,
+                               live_callback=ctrl.live_callback)
+                params = inspect.signature(self.runner).parameters
+                if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                    options = {k: v for k, v in options.items() if k in params}
+            state, text = self.runner(profile, Path(settings["workdir"]),
+                                      self.launcher.sessions / session, original, message,
+                                      run != session, **options)
+            if (state not in ("done", "question", "pending", "error", "stopped")
+                    or not isinstance(text, str) or len(text) > 100000):
+                state, text = "pending", ""
+        except Exception:
+            logging.warning("Dialog worker could not complete its turn")
+        with self.lock:
+            if state == "stopped" and not cancel_event.is_set():
+                state, text = "pending", ""
+            try:
+                self.store.finish(key, run, text, state)
+            except Exception:
+                logging.error("Dialog result could not be saved")
+            finally:
+                if self._active_run.get(key) == run:
+                    self.active.pop(key, None)
+                    self._active_run.pop(key, None)
+                self._cancel_events.pop(run, None)
+                self._controls.pop(run, None)

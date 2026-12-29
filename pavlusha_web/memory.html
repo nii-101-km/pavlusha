@@ -1,0 +1,153 @@
+<style>
+#memory{box-sizing:border-box;width:min(760px,96vw);height:min(740px,92dvh);padding:0;border:1px solid var(--border);border-radius:18px;color:var(--ink)}
+#memory::backdrop{background:#102e2973}
+#memory[open]{display:flex;flex-direction:column}
+#memory header,#memory nav,#memory form{display:flex;align-items:center;gap:10px;padding:14px 20px;flex-wrap:wrap}
+#memory form{background:var(--bg)}
+#memory form[hidden]{display:none}
+#memory select{width:auto;flex:1}
+#memory input{flex:2 1 190px}
+#memory article{padding:0 20px 20px;overflow:auto;overflow-wrap:anywhere;flex:1}
+#memory article button{display:block;width:100%;text-align:left;background:white;border-bottom:1px solid var(--border);border-radius:0;padding:14px 0}
+#memory article button:hover{background:var(--bg)}
+#memory small{display:block;color:var(--muted);font-weight:400}
+#memory pre{white-space:pre-wrap;font:inherit;line-height:1.65}
+#mem-status{margin:12px 20px;font-size:14px}
+#memory nav{justify-content:space-between;border-top:1px solid var(--border)}
+</style>
+<dialog id="memory" aria-labelledby="mem-title">
+  <header><div><h2 id="mem-title"></h2><p class="subtle" id="mem-caption"></p></div>
+    <button id="mem-close" autofocus></button></header>
+  <form id="mem-filter" hidden autocomplete="off">
+    <select id="mem-scope"></select>
+    <select id="mem-area"></select>
+    <input id="mem-query" type="search" maxlength="256">
+    <button class="primary" id="mem-find"></button>
+  </form>
+  <p role="status" id="mem-status"></p>
+  <article id="mem-body" tabindex="0"></article>
+  <nav><button id="mem-prev" hidden></button><button id="mem-next" hidden></button></nav>
+</dialog>
+<script>
+(() => {
+  const ru = navigator.language.startsWith('ru')
+  const t = (a,b) => ru ? a : b
+  const dialog = $('memory'), body = $('mem-body'), filter = $('mem-filter')
+  const scope = $('mem-scope'), area = $('mem-area'), query = $('mem-query')
+  const prev = $('mem-prev'), next = $('mem-next'), status = $('mem-status')
+  dialog.lang = ru ? 'ru' : 'en'
+  $('open-memory').textContent = $('mem-title').textContent = t('Память','Memory')
+  $('mem-caption').textContent = t('Только чтение · Области заданы при запуске лаунчера','Read only · Scopes set at launcher startup')
+  $('mem-close').textContent = t('Закрыть','Close')
+  $('mem-close').onclick = () => dialog.close()
+  $('mem-find').textContent = t('Найти','Search')
+  scope.setAttribute('aria-label',t('Область','Scope'))
+  area.setAttribute('aria-label',t('Состояние записи','Note status'))
+  query.placeholder = t('Поиск по заголовку и тексту','Search titles and text')
+  query.setAttribute('aria-label',query.placeholder)
+  for (const [value,name] of Object.entries({
+    active:t('Активные','Active'),archive:t('Архив','Archived'),all:t('Все','All')
+  })) area.add(new Option(name,value))
+
+  let generation = 0, history = []
+  function clear(){
+    body.replaceChildren()
+    body.scrollTop = 0
+    prev.hidden = next.hidden = true
+    prev.onclick = next.onclick = null
+    status.textContent = ''
+  }
+  dialog.onclose = () => {
+    generation++
+    history = []
+    clear()
+    filter.reset()
+    filter.hidden = true
+    scope.replaceChildren()
+  }
+  function add(tag,text,action){
+    const el = document.createElement(tag)
+    el.textContent = text
+    if(action) el.onclick = action
+    body.append(el)
+    return el
+  }
+  function openPage(data){
+    history.push(data)
+    show(data)
+  }
+  function start(){
+    history = []
+    const text = query.value.trim()
+    openPage({op:'list',scope:scope.value,area:area.value,query:text,parent_id:null,offset:0})
+  }
+  filter.onsubmit = e => {e.preventDefault(); start()}
+  scope.onchange = () => {query.value = ''; start()}
+  area.onchange = start
+  $('open-memory').onclick = () => {
+    dialog.showModal()
+    show({op:'scopes'})
+  }
+  async function show(data){
+    const id = ++generation
+    clear()
+    status.textContent = t('Загрузка…','Loading…')
+    if(history.length>1){
+      prev.hidden = false
+      prev.textContent = t('← Назад','← Back')
+      prev.onclick = () => {history.pop(); show(history.at(-1))}
+    }
+    try{
+      const response = await post('/api/memory',data)
+      if(id !== generation || !dialog.open) return
+      if(data.op === 'scopes'){
+        if(!response.scopes.length) throw Error()
+        for(const key of response.scopes){
+          const label = key === 'global' ? t('Общая','Global') : t('Индивидуальная','Individual')
+          scope.add(new Option(label,key))
+        }
+        filter.hidden = false
+        query.focus()
+        start()
+        return
+      }
+      if(data.op === 'list'){
+        const {items} = response
+        query.value = data.query
+        area.value = data.area
+        status.textContent = items.length ? t('Записи ','Notes ')+(data.offset+1)+'–'+(data.offset+items.length)
+          : t('Записей нет','No notes found')
+        if(!data.query && data.area === 'archive')
+          add('small',t('Показан верхний уровень. Используйте поиск для вложенных записей.','Top level only. Search to include child notes.'))
+        for(const item of items){
+          const button = add('button',item.title,()=>openPage({
+            op:'read',scope:data.scope,id:item.id,version:item.version,offset:0
+          }))
+          const meta = document.createElement('small')
+          meta.textContent = 'v'+item.version+(item.archived?t(' · Архив',' · Archived'):'')
+          button.append(meta)
+        }
+      } else {
+        status.textContent = 'v'+response.version+' · '+new Date(response.updated_ms).toLocaleString()
+        add('h2',response.title)
+        add('pre',response.content)
+        if(response.sources.length) add('small',t('Источники — ','Sources — ')+response.sources.join(', '))
+        add('button',t('Вложенные записи →','Child notes →'),()=>openPage({
+          op:'list',scope:data.scope,area:'all',query:'',parent_id:data.id,offset:0
+        }))
+      }
+      if(response.more){
+        next.hidden = false
+        next.textContent = data.op === 'list' ? t('Дальше →','Next →') : t('Читать дальше →','Continue reading →')
+        next.onclick = () => openPage({...data,offset:data.offset+(data.op==='list'?20:8000)})
+      }
+    } catch {
+      if(id !== generation || !dialog.open) return
+      status.textContent = data.op === 'scopes'
+        ? t('Просмотр памяти недоступен. Проверьте разрешения запуска.','Memory unavailable. Check access for this run.')
+        : t('Не удалось прочитать записи. Обновите список.','Unable to read notes. Refresh the list.')
+      add('button',t('Повторить','Retry'),()=>show(data))
+    }
+  }
+})()
+</script>
