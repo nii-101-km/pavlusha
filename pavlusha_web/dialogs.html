@@ -17,6 +17,7 @@
 #dlg-text[readonly]{color:var(--muted);background:var(--bg)}
 #dlg-list button{text-align:left;background:transparent;overflow-wrap:anywhere;font-weight:550}
 #dlg-list button[aria-current=true]{background:#dceee5;color:#134e41}
+#dlg-research:not([hidden]){display:block;color:var(--accent);font-size:13px;overflow-wrap:anywhere}
 #dlg-list small,#dlg-path{display:block;color:var(--muted);font-size:12px;font-weight:400;margin-top:3px}
 #dlg-chat{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;min-width:0}
 #dlg-chat header{padding:16px 22px;gap:12px}
@@ -75,7 +76,7 @@
  <section id="dlg-chat">
   <header>
    <button id="dlg-menu">☰</button>
-   <div><h2 id="dlg-title"></h2><span id="dlg-path"></span></div>
+   <div><h2 id="dlg-title"></h2><span id="dlg-path"></span><span id="dlg-research" hidden></span></div>
    <button id="dlg-manage" aria-haspopup="dialog" hidden>•••</button>
    <button id="dlg-tools" aria-haspopup="dialog" disabled></button>
    <button id="dlg-task" aria-controls="task-panel" aria-expanded="false" disabled></button>
@@ -429,6 +430,11 @@
     ui('title').textContent = dialog?.title || (archived ? ui('archives') : ui('inbox')).textContent
     const path = dialog?.settings.workdir || ''
     ui('path').textContent = ui('path').title = path
+    const grant=dialog?.settings?.research
+    ui('research').hidden=!grant
+    ui('research').textContent=grant ? [t('Журнал','Research'),grant.title,
+      dialog.research_access==='unavailable'?t('доступ отключён','access disabled'):
+      grant.write?t('чтение и добавление записей','read and contribute'):t('только чтение','read only')].join(' · ') : ''
     const feed = ui('feed')
     feed.replaceChildren()
     for(const m of dialog?.messages || []){
@@ -442,6 +448,19 @@
       }
       entry.append(author,document.createTextNode(m.text))
       feed.append(entry)
+    }
+    if(dialog?.state==='pending'){
+      const note=document.createElement('p')
+      const why=dialog.pending_reason==='step_limit'
+        ? t('Исчерпан лимит шагов (max_steps). Обработка результатов тоже расходует шаги.', 'Step limit reached (max_steps). Processing results also uses steps.')
+        : dialog.pending_reason==='output_limit'
+        ? t('Модель исчерпала лимит токенов ответа.', 'The model reached its output token limit.')
+        : t('Завершение задачи не подтверждено.', 'Task completion could not be confirmed.')
+      note.textContent=why+' '+(dialog.settings.research
+        ? t('Проверьте журнал исследования перед повторным запуском. Записи могли сохраниться.', 'Check the research journal before retrying. Entries may already be saved.')
+        : t('Проверьте выполненные действия перед повторным запуском.', 'Check completed actions before retrying.'))
+      note.setAttribute('role','status')
+      feed.append(note)
     }
     if(!feed.childElementCount) feed.textContent = dialog ?
       t('Здесь появится переписка.','Your conversation will appear here.') :
@@ -538,6 +557,63 @@
     $('launcher').hidden=false
     $('task').focus()
   })
+  const journal=$('dialog-research')
+  const projectChoice=$('dialog-project')
+  const contribute=$('dialog-contribute')
+  if(journal){
+    const status=$('dialog-research-hint')
+    const off=t('Без доступа к журналу','No journal access')
+    $('dialog-research-heading').textContent=t('Исследование для нового диалога','Research for a new dialog')
+    $('dialog-project-label').textContent=t('Проект','Project')
+    $('dialog-write-label').textContent=t('Разрешить добавлять гипотезы, наблюдения и возражения',
+      'Allow new hypotheses, evidence and objections')
+    $('dialog-project-refresh').textContent=t('Обновить','Refresh')
+    function describe(){
+      if(!projectChoice.value)contribute.checked=false
+      contribute.disabled=!projectChoice.value||contribute.dataset.allowed!=='yes'
+      status.textContent=projectChoice.value?
+        t('Локальная модель сможет читать все версии каталогов, сравнения и записи этого проекта. Решения остаются за вами.',
+          'The local model can read all catalog versions, comparisons and entries in this project. You keep control of decisions.'):
+        t('Только для нового диалога. Не влияет на терминал и шаблоны.',
+          'Applies only to a new dialog. Terminal runs and templates are unaffected.')
+    }
+    function reset(){
+      projectChoice.replaceChildren(new Option(off,''))
+      describe()
+    }
+    reset()
+    let generation=0
+    async function refreshProjects(){
+      const current=++generation
+      reset()
+      projectChoice.disabled=true
+      status.textContent=t('Загрузка проектов…','Loading projects…')
+      try{
+        const {projects}=await post('/api/research',{op:'list'})
+        if(current!==generation)return
+        for(const p of projects)projectChoice.add(new Option(p.title+' · '+p.id.slice(0,8),p.id))
+        projectChoice.disabled=false
+        describe()
+        if(!projects.length)status.textContent=t('Сначала создайте проект в разделе Research.','Create a project in Research first.')
+      }catch{
+        if(current===generation)status.textContent=t('Не удалось загрузить проекты.','Could not load projects.')
+      }
+    }
+    for(const field of ['templates','profile','config','workdir']){
+      $(field).addEventListener('change',()=>{
+        if(journal.open){
+          projectChoice.value=''
+          describe()
+        }
+      })
+    }
+    projectChoice.onchange=()=>{contribute.checked=false;describe()}
+    $('dialog-project-refresh').onclick=refreshProjects
+    journal.ontoggle=()=>{
+      if(journal.open)refreshProjects()
+      else{generation++;reset()}
+    }
+  }
   $('create-dialog').onclick = () => navigate(async()=>{
     const fields = values()
     if(fields.modules === null || !fields.workdir.trim()){
@@ -551,9 +627,17 @@
       return
     }
     const request = {op:'create',title:title.trim(),...fields}
+    if(journal?.open&&projectChoice.value){
+      request.research={project:projectChoice.value,write:!contribute.disabled&&contribute.checked}
+    }
     const key = JSON.stringify(request)
     if(creation?.key!==key) creation={key,id:crypto.randomUUID().replaceAll('-','')}
     const result = await api({...request,request_id:creation.id})
+    if(journal){
+      journal.open=false
+      projectChoice.value=''
+      contribute.checked=false
+    }
     await load(result.id,false)
     creation = null
     $('task').value = ''

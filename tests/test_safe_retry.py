@@ -111,6 +111,23 @@ class SafeRetrySuccessTests(Base):
         self.assertEqual(len(self.requests), 2)
         self.assertEqual(self.backend.commands, [])
 
+    def test_budget_counts_decisions_and_finish(self):
+        from pavcore.types import StepLimitReached
+
+        actions = [dict(action="shell", command=f"example {i}") for i in range(10)]
+        with self.agent(*actions, FINISH, max_steps=20) as agent:
+            with self.assertRaises(StepLimitReached):
+                agent.chat("original task")
+        self.assertEqual(self.backend.commands, [a["command"] for a in actions])
+        self.assertEqual(len(self.requests), 10)
+
+    def test_budget_includes_final_reply(self):
+        actions = [dict(action="shell", command=f"example {i}") for i in range(10)]
+        with self.agent(*actions, FINISH, max_steps=23) as agent:
+            self.assertEqual(agent.chat("original task"), "done")
+        self.assertEqual(self.backend.commands, [a["command"] for a in actions])
+        self.assertEqual(len(self.requests), 11)
+
     def test_discarded_attempt_does_not_consume_step_limit(self):
         with self.agent("{broken", FINISH, max_steps=3) as agent:
             self.assertEqual(agent.chat("original task"), "done")

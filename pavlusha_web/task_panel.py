@@ -199,7 +199,9 @@ def project_snapshot(data, *, run_id=None):
     if not _is_int(compactions) or compactions < 0:
         return None
     outputs = _outputs(data.get("outputs"))
+    reason = data.get("pending_reason")
     return {
+        **({"pending_reason": reason} if reason in ("step_limit", "output_limit") else {}),
         **({"outputs": outputs} if outputs else {}),
         "run_id": rid,
         "available": True,

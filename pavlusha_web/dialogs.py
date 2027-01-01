@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from pavcore import Cancelled
+from pavcore.types import OutputLimitReached, StepLimitReached
 from pavcore.model_backend import WorkerStreamInterrupted
 
 from .permission_view import preview_snapshot
@@ -18,6 +19,12 @@ from .attachment_view import preview_attachment
 from .dialog_store import Conflict, DialogStore
 from .task_panel import TaskPanelCollector, TaskPanelStore, unavailable_snapshot
 from .dialog_live import LiveOutput, PauseController, PauseSignals, MAX_CLARIFICATION
+
+
+def _log_pending(reason):
+    # Stable internal code only: never exception text, types, input, paths,
+    # identifiers or message contents.
+    logging.warning("dialog pending reason=%s", reason)
 
 
 def _cancel_result(journal, session, cancel_event):
@@ -39,7 +46,7 @@ def _worker(*args):
         _turn(*args)
 
 
-def _turn(channel, profile, work, directory, original, message, resume, cancel_event, signals, run_id, core_binding=None):
+def _turn(channel, profile, work, directory, original, message, resume, cancel_event, signals, run_id, core_binding=None, research_binding=None):
     from pavlusha.assembly_config import load_assembly
     from pavlusha.services.signals import PauseExit
 
@@ -50,9 +57,12 @@ def _turn(channel, profile, work, directory, original, message, resume, cancel_e
     controller = PauseController(signals, cancel_event, lambda: emit("paused", ""))
     collector = TaskPanelCollector(run_id)
 
-    def publish_panel():
+    def publish_panel(reason=None):
         try:
-            emit("task_panel", collector.snapshot(agent))
+            snapshot = collector.snapshot(agent)
+            if reason:
+                snapshot["pending_reason"] = reason
+            emit("task_panel", snapshot)
         except Exception:
             logging.warning("Task panel snapshot unavailable")
 
@@ -66,6 +76,9 @@ def _turn(channel, profile, work, directory, original, message, resume, cancel_e
         model, options, plan, key, _ = load_assembly(profile, work)
         options["request_trace"] = False
         with ExitStack() as stack:
+            if research_binding is not None:
+                from .research_binding import bind
+                bind(stack, research_binding, model, plan, options, work, profile)
             if core_binding is not None:
                 from .dialog_cores import bind_worker
                 plan = bind_worker(stack, core_binding, model, plan, work, directory, options)
@@ -87,35 +100,66 @@ def _turn(channel, profile, work, directory, original, message, resume, cancel_e
                 try:
                     agent.session.pause_controller = controller
                     agent.chat(message, on_event=on_event, should_cancel=cancel_event.is_set)
-                except (Cancelled, WorkerStreamInterrupted, PauseExit):
+                except OutputLimitReached:
+                    publish_panel("output_limit")
+                    _log_pending("output_limit_unresolved")
+                except StepLimitReached:
+                    # Session may already have durably committed the final result
+                    # before the limit module sees the same event. Never replay it.
+                    session = agent.session
+                    if (session.committed_turn_id > session.request_start
+                            and journal.confirmed_boundary(session.session_id, session.committed_turn_id)):
+                        if journal.finished:
+                            state, text = "done", journal.finished
+                        elif journal.question:
+                            state, text = "question", journal.question
+                    if state == "pending":
+                        publish_panel("step_limit")
+                        _log_pending("step_limit_unresolved")
+                except (Cancelled, WorkerStreamInterrupted, PauseExit) as exc:
                     state, text = _cancel_result(journal, agent.session, cancel_event)
+                    if state == "pending":
+                        if isinstance(exc, WorkerStreamInterrupted):
+                            _log_pending("stream_interrupted_unresolved")
+                        elif isinstance(exc, PauseExit):
+                            _log_pending("pause_unresolved")
+                        else:
+                            _log_pending("cancel_unresolved")
                 else:
                     if journal.question:
                         state, text = "question", journal.question
                     elif journal.finished:
                         state, text = "done", journal.finished
+                    else:
+                        _log_pending("missing_terminal_response")
     except Exception:
         if state != "error":
             state, text = "pending", ""
+            _log_pending("worker_exception_pending")
     channel.send_bytes(json.dumps([state, text], ensure_ascii=False).encode())
     channel.close()
 
 
-def run_agent(profile, work, directory, original, message, resume, *, closing, cancel_event, control, core_binding=None):
+def run_agent(profile, work, directory, original, message, resume, *, closing, cancel_event, control, core_binding=None, research_binding=None):
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
     with reader, writer:
-        child = ctx.Process(target=_worker, args=(writer, profile, work, directory, original, message, resume, cancel_event, control.signals, control.run, core_binding))
+        child = ctx.Process(target=_worker, args=(writer, profile, work, directory, original, message, resume, cancel_event, control.signals, control.run, core_binding, research_binding))
         child.start()
         writer.close()
         try:
             while True:
                 if closing.is_set():
                     child.terminate()
+                    _log_pending("parent_closing")
                     return "pending", ""
                 if not reader.poll(0.1):
                     continue
-                result = json.loads(reader.recv_bytes())
+                try:
+                    result = json.loads(reader.recv_bytes())
+                except EOFError:
+                    result = None
+                    break
                 if result[0] == "preview":
                     control.update(result[1])
                 elif result[0] == "paused":
@@ -129,9 +173,11 @@ def run_agent(profile, work, directory, original, message, resume, *, closing, c
             code = child.exitcode
             child.close()
         if code != 0:
+            _log_pending("worker_exit_nonzero")
             return "pending", ""
         if isinstance(result, list) and len(result) == 2 and result[0] in ("done", "question", "pending", "error", "stopped") and isinstance(result[1], str):
             return result
+        _log_pending("missing_terminal_response")
         return "pending", ""
 
 
@@ -209,6 +255,10 @@ class Dialogs:
             raise ValueError("Invalid working directory")
         profile = Path(values["config"]).read_bytes()
         values["digest"] = hashlib.sha256(profile).hexdigest()
+        if "research" in data:
+            from .research_binding import grant
+            values["research"] = grant(self.launcher, data["research"], json.loads(profile),
+                                       values["modules"], create)
         cores = getattr(self.launcher, "dialog_cores", None)
         if (create and cores is not None) or "core_store_id" in data:
             if cores is None or (not create and data["core_store_id"] != cores.store_id):
@@ -355,7 +405,18 @@ class Dialogs:
                 if self.closed:
                     raise ValueError("Closed")
                 settings = self.store.get(data["id"])["settings"]
-            return preview_snapshot(settings["config"], settings["modules"], settings["digest"])
+            view = preview_snapshot(settings["config"], settings["modules"], settings["digest"])
+            if "research" in settings and view["available"]:
+                from pavlusha.modules.research import Research
+                if self._settings(settings) != settings:
+                    raise ValueError("Research grant unavailable")
+                profile = json.loads(Path(settings["config"]).read_bytes())
+                allowed = profile.get("tool_allowlist")
+                module = Research(None, write=settings["research"]["write"])
+                for tool in module.tools:
+                    enabled = allowed is None or tool.name in allowed
+                    view["tools"].append(dict(name=tool.name, advertised=enabled, available_now=enabled))
+            return view
         if data.get("op") == "attachment":
             with self.lock:
                 if self.closed:
@@ -376,7 +437,7 @@ class Dialogs:
             if op == "list" and keys <= {"archived"}:
                 rows = self.store.list_dialogs(archived=data.get("archived", False))
                 return {"items": [self._status(r) for r in rows]}
-            if op == "create" and keys == {"title","config","modules","task","workdir","request_id"}:
+            if op == "create" and keys - {"research"} == {"title","config","modules","task","workdir","request_id"}:
                 row = self.store.create(data["title"], self._settings(data, create=True), data["request_id"], draft=data["task"])
                 return {"id": row["id"]}
             if op == "sleep" and self.sleep:
@@ -407,6 +468,16 @@ class Dialogs:
             if op == "get" and keys == {"id"}:
                 row = self._status(self.store.get(key))
                 row["settings"].pop("digest")
+                if row["state"] == "pending":
+                    panel = self._task_panel_store.load(row["run_id"])
+                    if panel and "pending_reason" in panel:
+                        row["pending_reason"] = panel["pending_reason"]
+                if "research" in row["settings"]:
+                    grant = row["settings"]["research"]
+                    journal = self.launcher.research
+                    available = (grant.pop("store") == getattr(journal, "store_id", None)
+                                 and (not grant["write"] or self.launcher.research_agent_write))
+                    row["research_access"] = "enabled" if available else "unavailable"
                 if "core_store_id" in row["settings"]:
                     bound = row["settings"].pop("core_store_id")
                     cores = getattr(self.launcher, "dialog_cores", None)
@@ -418,6 +489,7 @@ class Dialogs:
                 ctrl = self._controls.get(row["run_id"])
                 row["epoch"] = ctrl.epoch if ctrl else 0
                 row["can_send"] = (row.get("core_access") != "unavailable" and not row["archived"]
+                                   and row.get("research_access") != "unavailable"
                                    and row["state"] in ("idle", "done", "question", "cancelled", "stopped"))
                 return row
             if op == "draft" and keys == {"id","expected","text"}:
@@ -478,17 +550,24 @@ class Dialogs:
                     options = {k: v for k, v in options.items() if k in params}
             if "core_store_id" in settings:
                 options["core_binding"] = (self.launcher.dialog_cores.directory, settings["core_store_id"], key)
+            if "research" in settings:
+                options["research_binding"] = (self.launcher.research.directory, settings["research"])
             state, text = self.runner(profile, Path(settings["workdir"]),
                                       self.launcher.sessions / session, original, message,
                                       run != session, **options)
             if (state not in ("done", "question", "pending", "error", "stopped")
                     or not isinstance(text, str) or len(text) > 100000):
                 state, text = "pending", ""
+                _log_pending("invalid_runner_result")
         except Exception:
-            logging.warning("Dialog worker could not complete its turn")
+            if state == "pending":
+                _log_pending("runner_exception")
+            else:
+                logging.warning("dialog error reason=runner_exception")
         with self.lock:
             if state == "stopped" and not cancel_event.is_set():
                 state, text = "pending", ""
+                _log_pending("stopped_without_cancel")
             try:
                 self.store.finish(key, run, text, state)
             except Exception:

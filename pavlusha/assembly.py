@@ -108,6 +108,7 @@ def assemble(
     tool_allowlist=None,
     memory_config=None,
     dialog_prefix=None,
+    research_module=None,
 ):
     work = Path(workdir).resolve(strict=True)
     directory = Path(session_dir).resolve()
@@ -255,6 +256,8 @@ def assemble(
         )
         for extension in extra:
             (features if isinstance(extension, ToolModule) else services).append(extension)
+    if research_module is not None:
+        features.append(research_module)
     if dialog_prefix is not None:
         services.append(dialog_prefix)
     visual = any("observations" in module.requires for module in (*services, *features))
@@ -263,6 +266,8 @@ def assemble(
     journal = Journal(directory, work, task, resume=resume, project=project, visual=visual)
     if dialog_prefix is not None:
         journal.identity["dialog_prefix"] = dialog_prefix.session_identity()
+    if research_module is not None:
+        journal.identity["research"] = research_module.access.session_identity()
     if dexter_port is not None:
         journal.identity["dexter_port"] = dexter_port
     for feature in features:

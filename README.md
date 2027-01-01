@@ -1,4 +1,4 @@
-# Pavlusha 0.17.0
+# Pavlusha 0.18.0
 
 **English** · [Русский](README.ru.md)
 
@@ -13,16 +13,16 @@ from the terminal or use the [web launcher](#local-web-launcher).
 
 [Installation](#installation) · [Configuration](#json-configuration) · [Codex workers](#local-workers-for-codex) · [Perplexity Computer](docs/computer.en.md) · [Release notes](CHANGELOG.md)
 
-[Dialog memory](#per-dialog-memory-cores) · [Automatic sleep](#automatic-sleep) · [Meta settings and notes](#meta-settings-and-notes)
+[Dialog memory](#per-dialog-memory-cores) · [Automatic sleep](#automatic-sleep) · [Meta settings and notes](#meta-settings-and-notes) · [Research journal](#research-journal)
 
 ## Installation
 
 You need Python 3.10+, Linux, Bubblewrap with user namespaces enabled, and
 a model server that supports structured responses.
 
-Download both wheels from the [0.17.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.17.0).
+Download both wheels from the [0.18.0 release](https://github.com/nii-101-km/pavlusha/releases/tag/v0.18.0).
 In an active virtual environment, run
-`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.17.0-py3-none-any.whl`.
+`python -m pip install ./pavcore-0.1.0-py3-none-any.whl ./pavlusha-0.18.0-py3-none-any.whl`.
 Use `pavlusha` in place of `./run-pavlusha.sh` in the examples.
 
 Place [PavCore 0.1.0](https://github.com/nii-101-km/pavcore) and Pavlusha
@@ -295,6 +295,48 @@ Review changes in **Notes**. Turning the toggle off affects future chats only.
 To revoke write access across chats, restart without `--allow-meta-write`.
 Chats that required the grant remain available as read-only transcripts.
 Launching with the flag again restores the original grants and saved default.
+
+### Research journal
+
+```bash
+pavlusha-web --research-dir "$HOME/.local/share/pavlusha-research"
+```
+
+The journal is off by default. Give it a private directory outside the
+agent workspace. If the directory exists, only its owner may access it.
+Open **Research**, create a project and import two UTF-8 CSV catalogs.
+Each file can contain up to 1,000 records and occupy up to 64 KiB.
+
+```csv
+folio,side
+1,r
+1,v
+2,r
+```
+
+Use a positive folio number and `r` (recto) or `v` (verso). Repeated entries
+count separately. Changed content under the same label creates a new
+version. Importing the same content under that label reuses its version.
+Compare two versions to see the original line numbers, counting the header
+as line 1. A missing reference alone cannot establish that a leaf was lost.
+
+A new dialog can use one project with a local model and networking disabled.
+To let the agent propose hypotheses and record evidence or objections, start
+with `--research-agent-write` and grant permission in that dialog. You decide
+whether to support, reject or reopen a hypothesis. The journal keeps the reasons.
+
+For a local MetaPavlusha review, also supply `--memory-dir` and `--meta-model`.
+Preview the input before sending it. The model sees linked comparisons in
+full when they fit. Otherwise the preview marks summaries and cited rows.
+Reviews belong to a specific hypothesis version and become stale after edits.
+They leave decisions and memory unchanged.
+
+**Export project** previews a Markdown or JSON snapshot up to 8 MiB.
+It includes source versions, SHA-256 hashes, comparisons, hypothesis history
+and completed reviews. Keep the original CSV files separately. Standalone
+32-character hexadecimal strings are replaced with local references or
+`[id]`. Check free text for private details before sharing. If a dialog hits
+its step limit, inspect the saved journal before retrying.
 
 ## JSON configuration
 
@@ -718,7 +760,9 @@ Set `--review-every 0` to disable periodic reviews.
 
 - `--simple` keeps shell and finish. `--interactive` adds `ask_user`.
 - `--max-steps` limits TaskLoop decisions, including processing results.
-  The default is 100. Zero removes the limit. `--timeout` limits a shell
+  Ten tool calls followed by `finish` and the final reply take 23 decisions
+  in a straight run. If the limit interrupts a task, check saved changes
+  before starting another run. The default is 100. Zero removes the limit. `--timeout` limits a shell
   command in seconds.
 - Host networking, GPU, and KVM access default to off. `--network` shares
   the host network, including loopback, with shell and allows processes to

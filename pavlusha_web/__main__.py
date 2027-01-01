@@ -32,11 +32,27 @@ PAGE = Path(__file__).with_name("index.html").read_text(encoding="utf-8").replac
 )
 
 
+RESEARCH_PAGE = Path(__file__).with_name("research.html").read_text(encoding="utf-8")
+
+
+RESEARCH_ACCESS = '''<details id="dialog-research">
+<summary id="dialog-research-heading">Research for a new dialog</summary>
+<label><span id="dialog-project-label">Project</span><select id="dialog-project"></select></label>
+<button id="dialog-project-refresh" type="button">Refresh</button>
+<label><input id="dialog-contribute" type="checkbox" disabled data-allowed="__WRITE_GRANT__"><span id="dialog-write-label">Allow contributions</span></label>
+<p id="dialog-research-hint" class="hint" role="status"></p>
+</details>
+'''
+
+
 class Launcher:
     def __init__(self, data_dir, terminal="gnome-terminal", config_dirs=None, *, memory_view=None):
         self.dialogs = None
         self.dialog_cores = None
         self.meta = None
+        self.research = None
+        self.reviewer = None
+        self.research_agent_write = False
         self.memory_view = memory_view
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.templates = self.data_dir / "templates"
@@ -167,6 +183,11 @@ class Launcher:
         work_path = Path(workdir).expanduser()
         if not config_path.is_absolute() or not work_path.is_absolute():
             raise ValueError("Use absolute paths for the configuration and working directory.")
+        if self.research is not None:
+            journal = self.research.directory
+            workspace = work_path.resolve()
+            if journal.is_relative_to(workspace) or workspace.is_relative_to(journal):
+                raise ValueError("Keep the research journal outside the workspace.")
         if config_path.resolve().is_relative_to(work_path.resolve()):
             raise ValueError("Keep trusted configurations outside the workspace.")
         if not config_path.is_file():
@@ -291,8 +312,17 @@ def make_handler(app, token):
             if not self.safe_host():
                 return self.reply(403, {"error": "Invalid host."})
             if self.path == "/":
+                journal = RESEARCH_PAGE.replace(
+                    "__REVIEW_MODE__", "enabled" if app.reviewer else "disabled"
+                ) if app.research else ""
                 return self.reply(
                     200, PAGE.replace("__TOKEN__", token).replace(
+                        "<!--RESEARCH_ACCESS-->", RESEARCH_ACCESS.replace(
+                            "__WRITE_GRANT__", "yes" if app.research_agent_write else "no"
+                        ) if app.research else "").replace(
+                        "<!--RESEARCH_BUTTON-->", '<button id="open-research" aria-haspopup="dialog">Research</button>'
+                        if app.research else "").replace(
+                        "<!--RESEARCH-->", journal).replace(
                         "<!--DIALOG_CORES-->", '<p class="hint">New web dialogs use the global core and a private dialog core. Local models only.</p>'
                         if app.dialog_cores else "").encode(), "text/html; charset=utf-8"
                 )
@@ -333,6 +363,15 @@ def make_handler(app, token):
                         return self.reply(409, {"error": "Chat busy or changed."})
                     except (ValueError, KeyError, OSError, sqlite3.Error):
                         return self.reply(400, {"error": "Invalid Meta request."})
+                elif self.path == "/api/research":
+                    if app.research is None:
+                        return self.reply(403, {"error": "Research is disabled."})
+                    if data.get("op") in ("review_preview", "review_start", "review_status", "review_cancel"):
+                        if app.reviewer is None:
+                            return self.reply(403, {"error": "Reviewer is disabled."})
+                        result = app.reviewer.query(data)
+                    else:
+                        result = app.research.query(data)
                 elif self.path == "/api/memory":
                     if app.memory_view is None:
                         return self.reply(403, {"error": "Memory unavailable."})
@@ -365,6 +404,10 @@ def main():
     parser = argparse.ArgumentParser(description="Локальный веб-запуск Павлуши")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data-dir", default="~/.local/share/pavlusha-web")
+    parser.add_argument("--research-agent-write", action="store_true",
+                        help="Allow explicit per-dialog grants to propose hypotheses and add observations")
+    parser.add_argument("--research-dir", type=Path,
+                        help="Enable the local research journal in a private directory")
     parser.add_argument("--terminal", default="gnome-terminal")
     parser.add_argument("--dialog-cores", action="store_true",
                         help="Share global and per-dialog cores with new local web dialogs")
@@ -388,6 +431,8 @@ def main():
     parser.add_argument("--allow-meta-write", action="store_true",
                         help="Allow opt-in note creation and updates by the Meta agent")
     args = parser.parse_args()
+    if args.research_agent_write and not args.research_dir:
+        parser.error("--research-agent-write requires --research-dir")
     if (args.edit_meta_notes or args.allow_meta_write) and args.meta_model is None:
         parser.error("--edit-meta-notes and --allow-meta-write require --meta-model")
     if args.edit_dialog_cores and not args.dialog_cores:
@@ -413,6 +458,13 @@ def main():
 
 def serve(args, stack):
     app = Launcher(args.data_dir, args.terminal)
+    if args.research_dir is not None:
+        app.research_agent_write = args.research_agent_write
+        from .research_store import ResearchStore
+        try:
+            app.research = stack.enter_context(ResearchStore(args.research_dir.expanduser()))
+        except (OSError, ValueError):
+            raise SystemExit("Cannot open private research directory.") from None
     if args.memory_dir is not None:
         from pavlusha.services.memory_store import MemoryStore
         from pavlusha_web.memory_view import MemoryView
@@ -452,6 +504,9 @@ def serve(args, stack):
             app.meta = MetaChats(app, ModelConfig.load(args.meta_model.expanduser()), store,
                                  edit_notes=args.edit_meta_notes, can_write=args.allow_meta_write)
             stack.callback(app.meta.close)
+            if app.research is not None:
+                from .research_reviewer import local_reviewer
+                app.reviewer = local_reviewer(app.research, app.dialogs, app.meta.model)
         except (ValueError, OSError, sqlite3.Error):
             app.dialogs.close()
             raise SystemExit("Cannot open local Meta chat.") from None

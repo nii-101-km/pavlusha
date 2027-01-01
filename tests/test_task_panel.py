@@ -78,6 +78,12 @@ class StoreTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.store = TaskPanelStore(Path(self.tmp.name) / "task_panel")
         self.snap = build_snapshot(RUN, FakeAgent({"context": FakeContext(42), "project_state": FakePS([{"id": "w1", "objective": "do", "status": "PLANNED"}])}), last_usage={"prompt_tokens": 1, "completion_tokens": 2}, compactions=1)
+    def test_pending_reason_is_allowlisted(self):
+        for reason in ("step_limit", "output_limit", "private text", {"invalid": True}):
+            self.assertTrue(self.store.save(RUN, dict(self.snap, pending_reason=reason)))
+            expected = reason if reason in ("step_limit", "output_limit") else None
+            self.assertEqual(self.store.load(RUN).get("pending_reason"), expected)
+
     def test_roundtrip_private(self):
         self.assertTrue(self.store.save(RUN, self.snap))
         d = Path(self.tmp.name) / "task_panel"; f = d / f"{RUN}.json"

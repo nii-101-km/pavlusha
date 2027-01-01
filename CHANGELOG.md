@@ -1,3 +1,17 @@
+# Pavlusha 0.18.0
+
+## Local research journal
+
+- Enable the web journal with `--research-dir`. Import versioned folio catalogs, compare sides and trace repeated references to their original CSV lines.
+- Propose hypotheses, record evidence and objections, and keep a history of decisions. A local dialog can read one selected project. Agent contributions require both `--research-agent-write` and permission in that dialog.
+- Preview a local MetaPavlusha review of a hypothesis and its linked comparisons. Reviews are tied to a specific version. Large comparisons may be summarized, with cited rows retained.
+- Preview and download Markdown or JSON reports with source versions and SHA-256 hashes. Keep the original CSV files to reproduce the comparison.
+- Dialogs can now explain step and output limits. Check saved work before retrying an interrupted task.
+
+## Upgrading from 0.17.0
+
+The journal is off by default. Give it a private directory outside the agent workspace. Existing dialogs keep their original permissions. PavCore stays at 0.1.0.
+
 # Pavlusha 0.17.0
 
 ## Dialog memory, MetaPavlusha and sleep

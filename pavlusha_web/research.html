@@ -1,0 +1,543 @@
+<style>
+#launcher>header{flex-wrap:wrap;gap:8px}
+#research{width:min(920px,96vw);max-height:92dvh;border:1px solid var(--border);border-radius:18px;color:var(--ink);padding:22px}
+#research::backdrop{background:#102e2973}
+#research header{padding-bottom:12px}
+#research h2,#research p{margin:6px 0}
+#research form,#research .pair{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin:14px 0}
+#research label{flex:1 1 190px;min-width:0}
+#research :is(input,select){width:100%;margin-top:5px}
+#research details{border-bottom:1px solid var(--border);padding:12px 0}
+#research summary{cursor:pointer;color:var(--accent);font-weight:600}
+#research output{display:block;color:#a3392c;overflow-wrap:anywhere}
+#research article{overflow-wrap:anywhere}
+#research .scroll{overflow:auto}
+#research td button{font:inherit;color:var(--accent);text-decoration:underline;background:none;border:0;padding:0;white-space:normal;overflow-wrap:anywhere}
+#research table{width:100%;border-collapse:collapse;text-align:left}
+#research :is(th,td){padding:8px;border-bottom:1px solid var(--border)}
+#research th{background:var(--bg)}
+#research tr[data-difference]{background:#fff5da}
+#research button:disabled{opacity:.55}
+#rs-entries{padding:0;list-style:none}
+#rs-entries li{border-left:3px solid var(--border);padding:6px 12px;margin:10px 0}
+#rs-entries li[data-kind=objection]{border-color:#bb7026}
+#rs-entries li[data-kind=evidence]{border-color:var(--accent)}
+#rs-entries p{white-space:pre-wrap}
+#rs-entry .wide{flex:1 0 100%}
+#rs-entry textarea{width:100%;min-height:5em;resize:vertical;font:inherit}
+#rs-rows tr[data-linked]{outline:2px solid var(--accent);outline-offset:-2px}
+#research .scroll{max-height:42vh}
+#rs-referee{background:var(--bg);border-radius:12px;padding:12px 16px}
+#rs-referee pre,#rs-reports p{white-space:pre-wrap;overflow-wrap:anywhere}
+#rs-referee pre{max-height:14rem;overflow:auto;background:white;padding:10px}
+#rs-reports article{background:white;border-left:3px solid var(--accent);padding:10px;margin-top:12px}
+#rs-referee button{margin:4px 4px 4px 0}
+#rs-referee [hidden]{display:none}
+#dialog-research{margin:14px 0;padding:12px;border:1px solid var(--border);border-radius:12px}
+#dialog-research summary{cursor:pointer;color:var(--accent);font-weight:600}
+#dialog-research select{width:100%;margin:6px 0}
+#dialog-research label{display:block;margin:10px 0}
+#dialog-research input[type=checkbox]{width:auto;margin-right:8px}
+#rs-export{margin:10px 0;padding:12px 16px;border:1px solid var(--border);border-radius:12px;background:var(--bg)}
+#rs-export pre{background:white;border:1px solid var(--border);border-radius:8px;padding:12px;max-height:32vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+#rs-export .pair{margin:10px 0}
+#rs-export [hidden]{display:none}
+#rs-export-counts{color:var(--accent);font-weight:600}
+#rs-export-meta{color:var(--muted);font-size:13px}
+</style>
+<dialog id="research" data-reviewer="__REVIEW_MODE__" aria-labelledby="rs-title">
+<header><h2 id="rs-title">Research journal</h2><button id="rs-close">Close</button></header>
+<output id="rs-error" role="alert"></output>
+<div id="rs-body">
+<details id="rs-new"><summary>New project</summary>
+<form id="rs-create">
+<label>Title<input required id="rs-title-input" maxlength="100"></label>
+<label>Research question<input required id="rs-question" maxlength="500"></label>
+<button>Create</button></form></details>
+<div class="pair"><label>Project<select id="rs-project"></select></label></div>
+<article id="rs-content" hidden>
+<p id="rs-focus"></p>
+<details id="rs-export">
+<summary>Export project</summary>
+<p>Include all source versions, comparisons, hypothesis history and completed model reviews. Original CSV files and chats stay out of the export. Standalone 32-digit hexadecimal strings are treated as internal IDs and replaced with local references or [id].</p>
+<div class="pair">
+<label>File format<select id="rs-format">
+<option value="markdown">Markdown · readable report</option>
+<option value="json">JSON · structured data</option>
+</select></label>
+<button type="button" id="rs-prepare">Preview export</button>
+</div>
+<div id="rs-export-result" hidden>
+<p id="rs-export-counts" role="status"></p>
+<p id="rs-export-meta"></p>
+<pre id="rs-export-text" tabindex="0" aria-label="File contents"></pre>
+<p>Check notes and reviews for private information before sharing. Download saves this exact snapshot. Preview again to include later changes.</p>
+<div class="pair">
+<button type="button" class="primary" id="rs-download">Download</button>
+<button type="button" id="rs-discard">Clear preview</button>
+</div>
+</div>
+</details>
+<details id="rs-ideas">
+<summary>Hypotheses <span id="rs-number"></span></summary>
+<form id="rs-propose">
+<label>New hypothesis<input id="rs-claim" maxlength="500" required></label>
+<button>Add hypothesis</button>
+</form>
+<div id="rs-review" hidden>
+<div class="pair">
+<label>Hypothesis<select id="rs-idea"></select></label>
+<button id="rs-reload" type="button">Reload</button>
+</div>
+<p id="rs-current"></p>
+<ol id="rs-entries"></ol>
+<details id="rs-referee" hidden>
+<summary>MetaPavlusha review</summary>
+<p>The local Meta model sees the hypothesis, its history and linked comparisons. Check the preview before sending. Reviews do not change the hypothesis or write to memory.</p>
+<button type="button" id="rs-preview">Preview data</button>
+<button type="button" id="rs-refresh-reviews">Refresh reviews</button>
+<div id="rs-payload" hidden>
+<p id="rs-scope"></p>
+<pre id="rs-input"></pre>
+<button type="button" id="rs-send-review">Request review</button>
+</div>
+<p role="status" id="rs-progress"></p>
+<button type="button" id="rs-cancel-review" hidden>Cancel review</button>
+<div id="rs-reports"></div>
+</details>
+<form id="rs-entry">
+<label>Action<select id="rs-kind" required></select></label>
+<label id="rs-link">Comparison and folio<select id="rs-folio"></select></label>
+<label class="wide">Observation or reason<textarea id="rs-note" maxlength="2000" required></textarea></label>
+<button id="rs-save">Save entry</button>
+</form>
+<p id="rs-guidance" role="status"></p>
+</div>
+</details>
+<details id="rs-import-panel"><summary>Import a catalog</summary>
+<p>Choose a UTF-8 CSV up to 64 KiB and 1,000 records with the header <code>folio,side</code> and rows like <code>1,r</code> or <code>2,v</code>. Reuse a label to add a version.</p>
+<form id="rs-import">
+<label>Catalog label<input id="rs-label" required maxlength="100"></label>
+<label>CSV file<input id="rs-file" type="file" accept=".csv" required></label>
+<button>Import</button></form></details>
+<form id="rs-compare">
+<label>Catalog A<select id="rs-a" required></select></label>
+<label>Catalog B<select id="rs-b" required></select></label>
+<button id="rs-start">Compare</button></form>
+<p id="rs-help">Import two catalogs to compare their entries.</p>
+<div id="rs-history" hidden>
+<label>Saved comparisons<select id="rs-runs"></select></label>
+<p id="rs-counts" role="status"></p>
+<p id="rs-version"></p>
+<output id="rs-evidence"></output>
+<div class="scroll"><table><thead><tr><th>Folio</th><th>A · lines</th><th>B · lines</th><th>Observation</th></tr></thead><tbody id="rs-rows"></tbody></table></div>
+</div>
+</article></div></dialog>
+<script>
+(()=>{
+ const by=id=>document.getElementById('rs-'+id);
+ const open=document.getElementById('open-research');
+ if(!open)return;
+ const panel=document.getElementById('research');
+ const request=(op,fields={})=>post('/api/research',{op,project:by('project').value,...fields});
+ let projects=[],pending=null,snapshots=new Map();
+ async function execute(fn){
+   if(by('body').inert)return;
+   by('body').inert=true;
+   by('error').textContent='';
+   try{await fn()}catch(err){
+     by('error').textContent=err.message;
+     by('error').scrollIntoView({block:'nearest'});
+   }
+   finally{by('body').inert=false}
+ }
+ let exportFile=null,exportEpoch=0;
+ function clearExport(){
+   ++exportEpoch;
+   exportFile=null;
+   by('export-result').hidden=true;
+   by('export-text').textContent='';
+   by('export-counts').textContent='';
+   by('export-meta').textContent='';
+ }
+ by('format').onchange=clearExport;
+ by('discard').onclick=clearExport;
+ by('export').ontoggle=()=>{if(!by('export').open)clearExport()};
+ panel.addEventListener('close',clearExport);
+ by('prepare').onclick=()=>execute(async()=>{
+   clearExport();
+   const epoch=exportEpoch,project=by('project').value,format=by('format').value;
+   const {content,counts}=await request('export',{format});
+   if(epoch!==exportEpoch||!panel.open||by('project').value!==project)return;
+   const json=format==='json';
+   const filename='pavlusha-research.'+(json?'json':'md');
+   const blob=new Blob([content],{type:json?'application/json;charset=utf-8':'text/markdown;charset=utf-8'});
+   exportFile={blob,filename,project,format};
+   by('export-counts').textContent=[
+     'Source versions · '+counts.sources,'Comparisons · '+counts.runs,
+     'Hypotheses · '+counts.hypotheses,'Reviews · '+counts.reviews
+   ].join('   /   ');
+   by('export-meta').textContent=filename+' · '+blob.size.toLocaleString()+' bytes';
+   by('export-text').textContent=content;
+   by('export-text').scrollTop=0;
+   by('download').textContent=json?'Download JSON':'Download Markdown';
+   by('export-result').hidden=false;
+ });
+ by('download').onclick=()=>{
+   if(!exportFile||exportFile.project!==by('project').value||exportFile.format!==by('format').value)return;
+   const link=document.createElement('a');
+   const url=URL.createObjectURL(exportFile.blob);
+   link.href=url;
+   link.download=exportFile.filename;
+   document.body.append(link);
+   try{link.click()}finally{
+     link.remove();
+     setTimeout(()=>URL.revokeObjectURL(url),1000);
+   }
+ };
+ async function evidence(id,lines){
+   const source=snapshots.get(id);
+   const {csv}=await request('source',{source:id});
+   const rows=csv.split(/\r\n|\r|\n/);
+   by('evidence').textContent=source.label+' · v'+source.version+' · SHA-256 '+source.sha256+' — '+
+     lines.map(n=>'Line '+n+' · '+rows[n-1]).join(' / ');
+ }
+ let activeRun=null,idea=null,lastWrite=null;
+ const actions={evidence:'Evidence',objection:'Objection',support:'Support hypothesis',reject:'Reject hypothesis',reopen:'Reopen'};
+ function requestId(){return crypto.randomUUID().replaceAll('-','')}
+ async function write(op,data){
+   const key=JSON.stringify([by('project').value,op,data]);
+   if(lastWrite?.key!==key)lastWrite={key,id:requestId()};
+   const result=await request(op,{...data,request_id:lastWrite.id});
+   lastWrite=null;
+   return result;
+ }
+ function updateAction(){
+   const kind=by('kind').value;
+   const link=kind==='evidence'||kind==='objection';
+   by('link').hidden=!link;
+   by('folio').required=link;
+   by('save').disabled=!idea||!kind||(link&&!activeRun?.rows.length);
+   by('guidance').textContent=link?
+     (activeRun?.rows.length?'Choose a saved comparison below to change the source.':'Compare two catalogs with entries first.'):
+     'Your decision and reason will be kept in the history.';
+ }
+ by('kind').onchange=updateAction;
+ function runName(id){
+   return Array.from(by('runs').options).find(o=>o.value===id)?.textContent||'Unavailable';
+ }
+ async function follow(entry){
+   by('runs').value=entry.run;
+   await saved();
+   by('folio').value=entry.key;
+   const row=Array.from(by('rows').rows).find(r=>r.cells[0].textContent===entry.key);
+   if(row){
+     row.dataset.linked='';
+     row.scrollIntoView({block:'center'});
+   }
+ }
+ const reviewEnabled=panel.dataset.reviewer==='enabled';
+ let reviewEpoch=0,reviewTimer=null,reviewJob=null,preview=null;
+ function resetReviewer(){
+   ++reviewEpoch;
+   clearTimeout(reviewTimer);
+   reviewJob=preview=null;
+   by('referee').hidden=true;
+   by('reports').replaceChildren();
+   by('progress').textContent='';
+   by('payload').hidden=by('cancel-review').hidden=true;
+   by('input').textContent='';
+   by('preview').disabled=false;
+ }
+ function reviewRequest(op,extra={}){
+   return request(op,{id:idea.id,...extra});
+ }
+ function renderReviews(items){
+   clearTimeout(reviewTimer);
+   const active=items.find(r=>r.state==='queued'||r.state==='running');
+   reviewJob=active?.request_id;
+   by('cancel-review').hidden=!active;
+   by('preview').disabled=!!active;
+   if(active){
+     preview=null;
+     by('payload').hidden=true;
+   }
+   by('progress').textContent=active?'Review of v'+active.version+' · '+active.state:
+     items.length?'Recent reviews · '+items.length:'No reviews yet.';
+   const reports=document.createDocumentFragment();
+   for(const item of items){
+     if(item===active)continue;
+     const card=document.createElement('article');
+     const heading=document.createElement('strong');
+     heading.textContent='v'+item.version+(item.version===idea.version?'':' · Different version')+
+       ' · '+(item.state==='done'?'Model opinion':item.state);
+     card.append(heading);
+     if(item.state==='failed'){
+       const hint=document.createElement('p');
+       hint.textContent='No complete review was saved. Check the local model and token limit before retrying.';
+       card.append(hint);
+     }
+     if(item.state==='done'){
+       const answer=document.createElement('p');
+       answer.textContent=item.answer;
+       card.append(answer);
+     }
+     reports.append(card);
+   }
+   by('reports').replaceChildren(reports);
+   if(active&&panel.open&&by('referee').open){
+     reviewTimer=setTimeout(()=>loadReviews(),1800);
+   }
+ }
+ async function loadReviews(){
+   if(!reviewEnabled||!idea||!panel.open||by('referee').hidden)return;
+   const epoch=++reviewEpoch;
+   clearTimeout(reviewTimer);
+   try{
+     const result=await reviewRequest('review_status');
+     if(epoch===reviewEpoch)renderReviews(result.items);
+   }catch{
+     if(epoch===reviewEpoch)by('progress').textContent='Could not load reviews. Select Refresh reviews to retry.';
+   }
+ }
+ by('referee').ontoggle=()=>{
+   if(by('referee').open)loadReviews();
+   else clearTimeout(reviewTimer);
+ };
+ panel.addEventListener('close',resetReviewer);
+ by('refresh-reviews').onclick=loadReviews;
+ by('preview').onclick=()=>execute(async()=>{
+   const epoch=++reviewEpoch;
+   by('payload').hidden=true;
+   const {preview:text}=await reviewRequest('review_preview',{version:idea.version});
+   if(epoch!==reviewEpoch)return;
+   preview={version:idea.version,request_id:requestId()};
+   const comparisons=JSON.parse(text).comparisons;
+   const coverage=comparisons.map(c=>c.id+' · '+(c.complete?'all '+c.total+' rows':'summary and cited rows only ('+c.total+' total)'));
+   by('scope').textContent=['Data for the local model · v'+idea.version,...coverage].join(' / ');
+   by('input').textContent=text;
+   by('payload').hidden=false;
+ });
+ async function changeReview(op,fields){
+   const epoch=++reviewEpoch;
+   clearTimeout(reviewTimer);
+   try{
+     const result=await reviewRequest(op,fields);
+     if(epoch!==reviewEpoch)return;
+     preview=null;
+     by('payload').hidden=true;
+     renderReviews(result.items);
+   }catch(err){
+     if(epoch===reviewEpoch)await loadReviews();
+     throw err;
+   }
+ }
+ by('send-review').onclick=()=>execute(async()=>{
+   if(preview)await changeReview('review_start',preview);
+ });
+ by('cancel-review').onclick=()=>execute(async()=>{
+   if(reviewJob)await changeReview('review_cancel',{request_id:reviewJob});
+ });
+ async function readIdea(){
+   resetReviewer();
+   idea=null;
+   by('entries').replaceChildren();
+   by('current').textContent='';
+   by('save').disabled=true;
+   idea=await request('hypothesis',{id:by('idea').value});
+   by('idea').selectedOptions[0].textContent=idea.status+' · '+idea.claim;
+   by('current').textContent=idea.claim+' · '+idea.status+' · v'+idea.version;
+   for(const entry of idea.entries){
+     const li=document.createElement('li');
+     li.dataset.kind=entry.kind;
+     const heading=document.createElement('strong');
+     heading.textContent='v'+entry.version+' · '+actions[entry.kind];
+     const note=document.createElement('p');
+     note.textContent=entry.text;
+     li.append(heading,note);
+     if(entry.run){
+       const link=document.createElement('button');
+       link.textContent=runName(entry.run)+' · '+entry.key;
+       link.onclick=()=>execute(()=>follow(entry));
+       li.append(link);
+     }
+     by('entries').append(li);
+   }
+   by('referee').hidden=!reviewEnabled;
+   if(by('referee').open)loadReviews();
+   const kinds=idea.status==='open'?['evidence','objection']:['reopen'];
+   if(idea.status==='open'&&idea.entries.length)kinds.push('support','reject');
+   by('kind').replaceChildren(...kinds.map(k=>new Option(actions[k],k)));
+   updateAction();
+ }
+ async function ideas(id){
+   clearExport();
+   resetReviewer();
+   by('review').hidden=true;
+   const {items}=await request('hypotheses');
+   by('number').textContent='('+items.length+')';
+   by('idea').replaceChildren(...items.map(h=>new Option(h.status+' · '+h.claim,h.id)));
+   if(!items.length)return;
+   if(items.some(h=>h.id===id))by('idea').value=id;
+   by('review').hidden=false;
+   await readIdea();
+ }
+ by('idea').onchange=()=>{by('note').value='';execute(readIdea)};
+ by('reload').onclick=()=>execute(()=>project(activeRun?.id));
+
+ function show(run){
+   activeRun=run;
+   const name=runName(run.id);
+   by('folio').replaceChildren(new Option('Select folio',''),...run.rows.map(row=>new Option(row.key+' · '+name,row.key)));
+   updateAction();
+   const old=[run.a,run.b].some(id=>{
+     const src=snapshots.get(id);
+     return Array.from(snapshots.values()).some(s=>s.label===src.label&&s.version>src.version);
+   });
+   by('version').textContent=old?'Newer source versions exist. This result uses the saved snapshots.':'Select a line number to inspect its source.';
+   by('a').value=run.a;
+   by('b').value=run.b;
+   let common=0,onlyA=0,onlyB=0,repeated=0;
+   const body=document.createDocumentFragment();
+   for(const {key,a,b} of run.rows){
+     const row=document.createElement('tr');
+     const notes=[];
+     if(!a.length){onlyB++;notes.push('Only B')}
+     else if(!b.length){onlyA++;notes.push('Only A')}
+     else common++;
+     if(a.length>1||b.length>1)repeated++;
+     if(a.length>1)notes.push('Repeated in A');
+     if(b.length>1)notes.push('Repeated in B');
+     if(notes.length)row.dataset.difference='';
+     row.insertCell().textContent=key;
+     for(const [id,lines] of [[run.a,a],[run.b,b]]){
+       const cell=row.insertCell();
+       if(!lines.length){cell.textContent='—';continue}
+       const link=document.createElement('button');
+       link.textContent=lines.join(', ');
+       link.onclick=()=>execute(()=>evidence(id,lines));
+       cell.append(link);
+     }
+     row.insertCell().textContent=notes.join(' · ')||'Both';
+     body.append(row);
+   }
+   by('rows').replaceChildren(body);
+   by('counts').textContent=[common+' shared',onlyA+' only A',onlyB+' only B',repeated+' repeated entries'].join(' · ');
+   by('history').hidden=false;
+ }
+ async function saved(){
+   activeRun=null;
+   by('folio').replaceChildren();
+   updateAction();
+   by('evidence').textContent='';
+   by('version').textContent='';
+   by('rows').replaceChildren();
+   by('counts').textContent='';
+   show(await request('run',{run:by('runs').value}));
+ }
+ async function project(runId){
+   clearExport();
+   resetReviewer();
+   const selected=by('idea').value,kind=by('kind').value;
+   const priorRun=activeRun?.id,key=by('folio').value;
+   by('content').hidden=true;
+   by('history').hidden=true;
+   idea=null;
+   activeRun=null;
+   by('review').hidden=true;
+   by('folio').replaceChildren();
+   const current=projects.find(p=>p.id===by('project').value);
+   by('project').disabled=!current;
+   if(!current)return;
+   const {sources,runs}=await request('project');
+   by('focus').textContent=current.question;
+   snapshots=new Map(sources.map(s=>[s.id,s]));
+   const names=new Map(sources.map(s=>[s.id,s.label+' · v'+s.version]));
+   for(const side of ['a','b']){
+     by(side).replaceChildren(...sources.map(s=>new Option(names.get(s.id),s.id)));
+   }
+   if(sources.length>=2)by('a').selectedIndex=1;
+   by('start').disabled=sources.length<2;
+   by('help').hidden=sources.length>=2;
+   by('import-panel').open=sources.length<2;
+   by('content').hidden=false;
+   by('runs').replaceChildren(...runs.map(r=>new Option(names.get(r.a)+' / '+names.get(r.b)+' · '+r.id.slice(0,8),r.id)));
+   if(runs.some(r=>r.id===runId))by('runs').value=runId;
+   if(runs.length)await saved();
+   await ideas(selected);
+   if(idea?.id!==selected||!by('note').value)return;
+   if(activeRun?.id===priorRun)by('folio').value=key;
+   const choices=by('kind');
+   const allowed=Array.from(choices.options).some(o=>o.value===kind);
+   if(!allowed)choices.prepend(new Option('Choose a new action',''));
+   choices.value=allowed?kind:'';
+   updateAction();
+ }
+ async function refresh(id){
+   by('content').hidden=true;
+   projects=(await post('/api/research',{op:'list'})).projects;
+   by('project').replaceChildren(...projects.map(p=>new Option(p.title,p.id)));
+   if(id)by('project').value=id;
+   by('new').open=!projects.length;
+   await project(activeRun?.id);
+ }
+ open.onclick=()=>{panel.showModal();execute(()=>refresh(by('project').value))};
+ by('close').onclick=()=>panel.close();
+ function clearDrafts(){
+   clearExport();
+   by('export').open=false;
+   for(const name of ['idea','entries','current','rows','evidence','counts','version','number'])by(name).replaceChildren();
+   by('import').reset();
+   by('propose').reset();
+   by('note').value='';
+   lastWrite=null;
+ }
+ by('project').onchange=()=>{clearDrafts();execute(()=>project())};
+ by('runs').onchange=()=>execute(saved);
+ const submit=(id,fn)=>by(id).onsubmit=e=>{e.preventDefault();execute(fn)};
+ submit('propose',async()=>{
+   const result=await write('propose',{claim:by('claim').value.trim()});
+   by('claim').value='';
+   by('note').value='';
+   await ideas(result.id);
+ });
+ submit('entry',async()=>{
+   const kind=by('kind').value;
+   const linked=kind==='evidence'||kind==='objection';
+   const result=await write('record',{
+     id:idea.id,version:idea.version,kind,text:by('note').value.trim(),
+     run:linked?activeRun.id:null,key:linked?by('folio').value:null
+   });
+   by('note').value='';
+   await ideas(result.id);
+ });
+ submit('create',async()=>{
+   const p=await post('/api/research',{op:'create',title:by('title-input').value.trim(),question:by('question').value.trim()});
+   by('create').reset();
+   clearDrafts();
+   await refresh(p.id);
+ });
+ submit('import',async()=>{
+   const file=by('file').files[0];
+   if(file.size>65536)throw Error('Choose a CSV of at most 64 KiB.');
+   const csv=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
+   const imported=await request('import',{label:by('label').value.trim(),csv});
+   by('import').reset();
+   await project(activeRun?.id);
+   if(snapshots.size>1){
+     const other=Array.from(snapshots.values()).find(s=>s.label!==imported.label);
+     by('a').value=other?.id||Array.from(snapshots.keys()).find(id=>id!==imported.id);
+     by('b').value=imported.id;
+   }
+ });
+ submit('compare',async()=>{
+   const a=by('a').value,b=by('b').value;
+   if(a===b)throw Error('Choose two different snapshots.');
+   const key=[by('project').value,a,b].join('/');
+   if(pending?.key!==key)pending={key,id:crypto.randomUUID().replaceAll('-','')};
+   const result=await request('compare',{a,b,request_id:pending.id});
+   pending=null;
+   await project(result.id);
+ });
+})();
+</script>
